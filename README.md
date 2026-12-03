@@ -133,7 +133,7 @@ python -m src.ingestion.run --city boston
 
 ## Automated pipeline
 
-GitHub Actions runs the full ingestion daily at 2 AM ET. After each run, the fresh Parquet files are pushed to the `data` branch. The dashboard reads from there — no server-side secrets needed.
+GitHub Actions runs the full ingestion daily at 06:00 UTC (2 AM Eastern during daylight saving time, 1 AM otherwise). After each run, the fresh Parquet files are pushed to the `data` branch. The dashboard reads from there — no server-side secrets needed.
 
 To trigger a manual run: **Actions → Daily Ingestion → Run workflow**.
 
@@ -155,7 +155,7 @@ population-pulse/
 │   ├── analysis/        # timeline alignment, lagged correlation, count/surge
 │   │                    #   regression, multiple-comparisons correction
 │   └── dashboard/       # Streamlit app
-├── tests/               # pytest suite (149 tests)
+├── tests/               # pytest suite (152 tests)
 ├── docs/                # narrated walkthrough
 └── .github/workflows/   # daily ingestion, PR test gate, academic-calendar
                           #   annual refresh reminder
@@ -415,8 +415,8 @@ it would have predicted a surge *before it happened* — `regression.py`'s
 expanding window and score only genuinely-held-out future weeks (using the
 causal, trailing-only variant of `seasonal_residual` so no future data leaks
 into deseasonalization). Available in the dashboard's Correlation & Regression
-tab; not summarized here as a single number since, like the correlation
-matrix, it's meant to be checked live rather than memorized from a doc that
+tab; the table above is a dated snapshot of it, and like the correlation
+matrix it's meant to be checked live rather than memorized from a doc that
 will drift stale.
 
 ---
@@ -436,13 +436,19 @@ In the spirit of an honest status report, not just a feature list:
   admissions source added alongside this one.
 - **`hospital_demand` likely conflates two demographically distinct
   populations with different drivers, and nothing in the pipeline can
-  separate them.** CDC NHAMCS data shows ED visit rates by age are roughly
-  U-shaped even *within* adults — 18–44: 47/100, 45–64: 43/100, 65–74: 47/100,
-  75+: 66/100 (2019), with the 18–44 bump concentrated in ages 18–24
-  (injury/mental-health/substance-use). The two humps differ in *how* people
-  arrive and what happens next, not just in rate: ~6.7% of pediatric and
-  ~14.5% of non-elderly-adult ED visits arrive by ambulance vs. ~43.2% for
-  65+, and 53% of those elderly ambulance-transports end in admission. So a
+  separate them.** Per CDC's National Hospital Ambulatory Medical Care Survey
+  (NHAMCS), all-cause ED visit rates by age are U-shaped even *within*
+  adults. In 2019 the rates, as **visits per 100 people in that age group
+  per year** (not shares of all visits), were: under 1 year, 123; 1–17, 43;
+  18–44, 47; 45–74, 41; 75 and over, 66
+  ([NCHS Data Brief 434](https://www.cdc.gov/nchs/products/databriefs/db434.htm);
+  [MMWR QuickStats 71(42)](https://www.cdc.gov/mmwr/volumes/71/wr/mm7142a5.htm)).
+  The two adult humps also differ in *how* people arrive, not just in rate:
+  roughly a third of ED visits by people 65 and over arrive by ambulance
+  (33–35% in the NHAMCS 2016–2021 ED summary tables), well above younger
+  adults (e.g. 20.8% for ages 45–64 in 2021). These are national all-cause figures, not
+  respiratory-specific or Boston-specific — they motivate the concern but
+  don't measure it here. So a
   single weekly `hospital_demand` series is plausibly a superposition of a
   "young-adult" component (low-acuity, walk-in, maybe correlated with
   `events`/`academic_calendar`) and an "elderly" component (high-acuity,
@@ -465,8 +471,8 @@ In the spirit of an honest status report, not just a feature list:
 - **Bikeshare's GBFS fallback is a stock measure, not a flow measure.** The
   primary signal (`fetch_trip_history`) is a real daily ride count pulled from
   Bluebikes' public S3 trip-data archive, but monthly files are published with
-  a ~1-2 month lag (e.g. fetching through December 2025 in mid-2026, the
-  November 2025 file was still 404). The GBFS `station_status` fallback only
+  a ~1-2 month lag (e.g. as of early Dec 2026 the `data` branch's bikeshare
+  history ends 2026-10-31). The GBFS `station_status` fallback only
   reports bikes currently docked system-wide *right now* — a rough proxy for
   that gap, accumulated daily like the MBTA live-snapshot fallback, but not
   the same quantity as rides/day.
@@ -474,9 +480,10 @@ In the spirit of an honest status report, not just a feature list:
   in development.** The sandbox's network allowlist returns 403 for most data
   hosts (Ticketmaster, MBTA ArcGIS, mass.gov, Open-Meteo), so `pytest` covers
   these with captured payloads and the daily GitHub Actions run (full network
-  access) is the actual integration test — confirmed working: the `data`
-  branch has ~1,950 rows of real MBTA gated-entry ridership and 827 real
-  upcoming events (616 Ticketmaster + 229 Boston.gov civic events). Bluebikes'
+  access) is the actual integration test — confirmed working: as of Dec 2026
+  the `data` branch has 16,753 rows of real MBTA gated-entry ridership
+  (2018-07 → 2026-10) and 3,078 archived events (1,993 Ticketmaster + 1,082
+  Boston.gov civic + 3 manual). Bluebikes'
   S3 trip-data archive *is* reachable from this sandbox, though (confirmed:
   ~185 days of real ride counts fetched directly in development).
 - **Transit, weather, and bikeshare history is no longer capped at ~1
@@ -489,7 +496,7 @@ In the spirit of an honest status report, not just a feature list:
   transit to 2018-07-01 (through ~Apr–May 2026, limited by each source's
   publication lag), weather to 2018-07-01 through the present (Open-Meteo has
   no publication lag). That's why "The other three sub-hypotheses, on real
-  data" above now reports ~358–361 weeks for these three instead of 47–81.
+  data" above now reports ~358–361 weeks for these three instead of 47–48.
   MBTA's gated-entry data actually goes back further (to 2014) and
   Open-Meteo's archive decades further still — neither has been pulled back
   that far, since 2018-07-01 already fully covers `hospital_demand`'s real
@@ -502,10 +509,10 @@ In the spirit of an honest status report, not just a feature list:
   `mbta.py::fetch_transit_service_level`) is a same-day complement, not a
   replacement: it measures vehicles in service (a stock), not fare-gate taps
   (a flow), and it's a new signal still building its own history, so it
-  doesn't yet have `transit`'s multi-year depth. It does not currently
-  survive multiple-comparisons correction in the full driver scan (see
-  "What we've found so far") — too new, too little history, or both; worth
-  re-checking as it accumulates.
+  doesn't yet have `transit`'s multi-year depth. It can't be tested in the
+  full driver scan yet: its history (from Aug 2026) doesn't overlap any
+  non-provisional `hospital_demand` week (see "What we've found so far").
+  Worth re-checking once MA DPH data refreshes past its start.
 - ~~**`wastewater`, `hospital_demand`, and `academic_calendar` had the same
   ~1-year-cap bug, and it silently erased the data behind the wastewater
   headline result.**~~ **Fixed.** Only `transit`/`weather`/`bikeshare` were
@@ -559,7 +566,7 @@ In the spirit of an honest status report, not just a feature list:
 | Cross-correlation analysis | Working — `src/analysis/correlate.py`, used by the dashboard |
 | Multiple-comparisons correction | Working — `src/analysis/multiple_comparisons.py` (Benjamini-Hochberg FDR correction + lag-selection ambiguity detection across the full driver × lag family), used by the dashboard |
 | Count + surge regression | Working, in the dashboard — `src/analysis/regression.py` (Poisson/NB count models, surge-label logistic regression with AUC-ROC, walk-forward out-of-sample validation), tested against real data for all four sub-hypotheses |
-| Test suite | 149 tests, all passing |
+| Test suite | 152 tests, all passing |
 | Phase 2 event studies | Planned |
 | Second city | Architecture ready, untested |
 

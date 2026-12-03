@@ -131,10 +131,14 @@ Each fetcher is honest about what it does:
   never merged into `transit`'s own history; see `mbta.py::fetch_transit_service_level`).
 - **Events** (`ingestion/events.py`) — reads `data/boston_events.csv`. Just edit
   that CSV with real dates; it's already wired in.
-- **Hospital demand** (`ingestion/hospital.py`) — download the weekly file from
-  the [MA DPH respiratory dashboard](https://www.mass.gov/info-details/weekly-flu-report)
-  into `data/ma_dph_respiratory.csv` and it takes over from the sample
-  automatically.
+- **Hospital demand** (`ingestion/hospital.py`) — a real
+  `data/ma_dph_respiratory.csv` is already checked in. To refresh it,
+  download the "Respiratory Disease Reporting" workbook from
+  [MA DPH's viral respiratory illness reporting page](https://www.mass.gov/info-details/viral-respiratory-illness-reporting)
+  and run `python scripts/build_ma_dph_csv.py path/to/workbook.xlsx` — the
+  workbook isn't in the CSV's format, so it can't just be saved over it.
+  Without that CSV, the fetcher falls back to CDC FluView, then to the
+  sample.
 
 Swap them in one at a time. The pipeline keeps running even if a source is
 missing, so you're never blocked.
