@@ -115,8 +115,8 @@ hospital demand.
 See README's "Known limitations" for the current honest list of gaps (MWRA
 wastewater fallback is unexercised, `transit`'s gated-entry source still has
 a genuine 1-2 month publication lag that `transit_service_level` only
-partially answers, events have zero overlap with historical hospital demand
-yet, second city untested). Worth fixing opportunistically, but don't let
+partially answers, events overlap historical hospital demand by <1 year so
+event-level results are still preliminary, second city untested). Worth fixing opportunistically, but don't let
 them block unrelated work.
 
 ## Conventions to follow
