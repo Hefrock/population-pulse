@@ -175,18 +175,27 @@ Phase 2 (planned) will run matched-baseline event studies — comparing event da
 
 ## What we've found so far
 
-**tl;dr:** As of the latest full scan (8 drivers × lags 0–8, 424 aligned weekly
-observations), **13 of 72 driver-lag tests survive Benjamini-Hochberg
-correction for multiple comparisons** (18 are significant before correcting —
-correction is doing real work here, not a formality). `wastewater: Influenza A`
-is the cleanest surviving result — lag 4, corrected p≈0, and *not* flagged
-ambiguous (its best lag is unambiguously better than the runner-up).
-`transit`, `wastewater: SARS-CoV-2`, and `bikeshare` all also survive
+**tl;dr:** As of the latest full scan (Dec 2026 data; 7 drivers × lags 0–8,
+375 usable weeks of respiratory ED demand through 2026-08-30 after excluding
+the 8-week provisional tail), **15 of 63 driver-lag tests survive
+Benjamini-Hochberg correction for multiple comparisons** (16 are significant
+before correcting). `wastewater: Influenza A` is the cleanest surviving
+result — lag 4, corr −0.45, corrected p≈5e-9, and *not* flagged ambiguous
+(its best lag is unambiguously better than the runner-up). `transit` (lag 8),
+`bikeshare` (lag 0), and `wastewater: SARS-CoV-2` (lag 2) also survive
 correction, but each is flagged **ambiguous** — the confidence interval
 around its best lag overlaps the runner-up lag's, so the specific lag number
 shouldn't be trusted, only "this driver relates to hospital demand somehow."
-`weather`, `academic_calendar`, `wastewater: RSV`, and the newer
-`transit_service_level` signal do not survive correction. This full-scan,
+`weather`, `academic_calendar`, and `wastewater: RSV` do not survive
+correction. The newer `transit_service_level` signal (accumulating since
+Aug 2026) doesn't enter the scan yet: it has no overlap with the
+non-provisional ED weeks. Re-running the identical scan on the Aug 2026
+snapshot of the `data` branch gives the same four survivors at the same lags
+with near-identical correlations (14 of 63 then) — so the extra Jun–Aug 2026
+ED weeks didn't change the picture, as expected for low-information summer
+weeks. (An earlier version of this section reported "13 of 72" across 8
+drivers; that count included `transit_service_level` and isn't reproducible
+on current code.) This full-scan,
 corrected view (`src/analysis/multiple_comparisons.py`, exposed in the
 dashboard's Driver correlation matrix) replaced an earlier practice of
 reporting each driver's own best lag in isolation, which overstated how many
@@ -337,19 +346,25 @@ practical lesson is narrower than "the finding disappeared": a single scalar
 downstream predictive value (AUC, regression p-value) when two lags are this
 close, and that's true for any driver, not just wastewater.
 
-**Events couldn't be tested at all, but the gap is now closing:**
-Ticketmaster and Boston.gov civic events are *upcoming-events* APIs (rolling
-~365 days forward), so any single day's `events` snapshot has zero date
-overlap with historical `hospital_demand` — there is currently no way to
-backtest the large-gatherings hypothesis against *event-level* data, only
-against the academic-calendar population proxy above. `run.py` now also
-maintains `events_archive.parquet`: each day's snapshot is folded into a
-running history (deduplicated by date + event name) instead of being
-overwritten, so real event-level overlap with `hospital_demand` accumulates
-at roughly a year per year of daily runs. It can't backfill the past, so
-event-level backtesting is still not possible *today* — but the archive is
-the prerequisite Phase 2's matched-baseline event studies need, and the
-sooner it starts accumulating the sooner that becomes possible.
+**Events now overlap hospital demand — but not enough to test properly
+yet:** Ticketmaster and Boston.gov civic events are *upcoming-events* APIs
+(rolling ~365 days forward), so any single day's `events` snapshot has zero
+date overlap with historical `hospital_demand`. `run.py` therefore maintains
+`events_archive.parquet`: each day's snapshot is folded into a running
+history (deduplicated by date + event name) instead of being overwritten.
+Started 2025-10-21, the archive now overlaps non-provisional
+`hospital_demand` by **45 weeks** (Oct 2025 – Aug 2026) — the first
+event-level overlap the project has had. A first look (Dec 2026) is a
+textbook case of the seasonal trap from `docs/01-getting-started.md` §7:
+raw weekly event count vs. respiratory ED demand gives r = −0.60 (p<0.001,
+lag 0), because events cluster in spring/summer while respiratory demand
+peaks in winter. Deseasonalized (`lagged_cross_correlation`'s default),
+that collapses to r = −0.06 (p=0.71) with nothing above |0.06| at any lag
+0–4 — **no detectable event signal yet.** Treat this as preliminary: 45
+weeks is a short series, the rolling seasonal mean can only remove local
+trend (there's no prior-year baseline to compare against), and a weekly
+event *count* dilutes single-day gatherings. Phase 2's matched-baseline
+event studies remain the real test.
 
 ### The full cross-driver picture, with multiple-comparisons correction
 
@@ -365,13 +380,33 @@ false-discovery-rate correction and flags each driver's best lag as
 exposed in the dashboard's "Driver correlation matrix" view (Correlation &
 Regression tab), computed live against whatever data is currently loaded.
 
-As of this refresh: 13 of 72 driver-lag tests across 8 drivers survive
-correction. `wastewater: Influenza A` is the strongest and least ambiguous
-surviving result; `transit`, `wastewater: SARS-CoV-2`, and `bikeshare` survive
-but with ambiguous best-lag selection; `weather`, `academic_calendar`,
-`wastewater: RSV`, and `transit_service_level` do not survive. These numbers
-will keep moving as more history accumulates — check the dashboard rather
-than trusting this snapshot indefinitely.
+As of this refresh (Dec 2026): 15 of 63 driver-lag tests across 7 drivers
+survive correction. `wastewater: Influenza A` is the strongest and least
+ambiguous surviving result; `transit`, `wastewater: SARS-CoV-2`, and
+`bikeshare` survive but with ambiguous best-lag selection; `weather`,
+`academic_calendar`, and `wastewater: RSV` do not survive;
+`transit_service_level` can't be tested yet (no overlap with non-provisional
+ED weeks).
+
+**Surviving correction is not the same as predicting.** Walk-forward
+(expanding-window, out-of-sample) surge AUC-ROC for each survivor at its
+selected lag, on the same Dec 2026 data:
+
+| Driver @ lag | In-sample AUC | Out-of-sample AUC | Per-fold spread |
+|---|---|---|---|
+| `wastewater: Influenza A` @ 4 | 0.41 | 0.35 | 0.24–0.45 |
+| `wastewater: SARS-CoV-2` @ 2 | 0.59 | 0.42 | 0.07–0.77 |
+| `transit` @ 8 | 0.55 | 0.75 | 0.58–0.83 |
+| `bikeshare` @ 0 | 0.66 | 0.69 | 0.51–0.95 |
+
+The two wastewater drivers' selected lags don't predict surges out of sample
+— consistent with the lag-selection story above (the useful wastewater
+signal is at lag 0, which `argmax(abs(corr))` doesn't pick). `transit` and
+`bikeshare` hold up better, but with only 3–5 folds and wide fold-to-fold
+swings that's weak evidence, and transit's lag-8 caveat (likely seasonal
+confounding) still applies. These numbers will keep moving as more history
+accumulates — check the dashboard rather than trusting this snapshot
+indefinitely.
 
 **Walk-forward validation is the other half of the rigor story.** A driver
 surviving correction on all available data still says nothing about whether
@@ -496,15 +531,14 @@ In the spirit of an honest status report, not just a feature list:
   already baked into today's wastewater values — see "What we've found so
   far" for how that revision, not the bug, is what's currently flipping the
   wastewater lag pick.
-- **Events have zero overlap with historical hospital demand (today) — but
-  `events_archive.parquet` is now accumulating one.** Ticketmaster and
-  Boston.gov civic events are upcoming-events APIs (rolling ~365 days
-  forward), so the `events` signal still can't be backtested against past
-  `hospital_demand` *yet* — only the academic-calendar population proxy can.
-  As of this session, each day's snapshot is folded into a running archive
-  instead of discarded, so real event-level overlap will build up at roughly
-  a year per year of daily runs, which Phase 2's matched-baseline event
-  studies will need.
+- **Events overlap historical hospital demand by less than a year.**
+  Ticketmaster and Boston.gov civic events are upcoming-events APIs (rolling
+  ~365 days forward); `events_archive.parquet` has been folding each day's
+  snapshot into a running history since 2025-10-21, giving 45 weeks of
+  overlap with non-provisional `hospital_demand` as of Dec 2026. A first
+  deseasonalized look finds nothing (see "What we've found so far"), but
+  with no full prior year in the overlap the result is preliminary. Overlap
+  grows each time the MA DPH data is refreshed.
 - ~~**Boston.gov civic events appear to be contributing zero rows in
   production.**~~ **Fixed.** The fetcher was sending
   `sort=field_event_date_recur_value`, which Drupal's JSON:API rejects with
