@@ -91,16 +91,16 @@ These are analyzed separately because they'd confound each other in a single cor
 | Wastewater (SARS-CoV-2, Flu A/B, RSV) | WastewaterSCAN (Stanford/Emory), Deer Island plant | Twice-weekly, 2022–present | None (undocumented public endpoint) |
 | Wastewater (fallback, SARS-CoV-2) | MWRA Deer Island / Biobot (metro-Boston) | ~Daily | None — needs `data_url` set, see below |
 | Wastewater (fallback, multi-pathogen) | CDC NWSS Wastewater Viral Activity Level (Socrata) | Weekly | None |
-| Hospital demand (respiratory-illness only) | MA DPH Respiratory Dashboard ("Visits by week") | Weekly ED visits + admissions, 2019–present | Manual download |
+| Hospital demand (respiratory-illness only) | MA DPH Respiratory Dashboard ("Visits by week") | Weekly ED visits + admissions, 2019–present | None — refreshed by a weekly automated PR (`ma-dph-refresh.yml`) |
 | Hospital demand (fallback) | CDC FluView via Delphi Epidata | Weekly ILI counts | None |
 
-**On hospital data:** `data/ma_dph_respiratory.csv` (statewide weekly ED visits and admissions for "broad acute respiratory" diagnoses, 2019–present, 766 rows) is checked in and is the pipeline's Tier 1 — CDC FluView's ILI proxy is now only a fallback. To refresh it, download the current "Respiratory Disease Reporting" workbook from [mass.gov/info-details/viral-respiratory-illness-reporting](https://www.mass.gov/info-details/viral-respiratory-illness-reporting) (its "Visits by week" sheet covers all prior seasons) and run:
+**On hospital data:** `data/ma_dph_respiratory.csv` (statewide weekly ED visits and admissions for "broad acute respiratory" diagnoses, 2019–present, 776 rows through the week of 2026-11-29) is checked in and is the pipeline's Tier 1 — CDC FluView's ILI proxy is now only a fallback. To refresh it, download the current Excel workbook from [mass.gov/info-details/viral-respiratory-illness-reporting](https://www.mass.gov/info-details/viral-respiratory-illness-reporting) and run the command below. The file to download is **"Respiratory Illness Reporting Dashboard Data"** — a stable link, [`mass.gov/doc/respiratory-illness-reporting-dashboard-data/download`](https://www.mass.gov/doc/respiratory-illness-reporting-dashboard-data/download), which carries every season since 2019 (verified Dec 2026: identical to the checked-in CSV, all 776 rows). Both layouts MA DPH has published work: the older "Respiratory Disease Reporting" workbook ("Visits by week" sheet, all seasons) and the newer page export ("Respiratory hospital visits" sheet, current season only). The script keeps the existing CSV's earlier seasons and lets the newer file overwrite overlapping weeks, which is how revised provisional weeks get picked up; pass `--replace` to rebuild from the workbooks alone.
 
 ```bash
-python scripts/build_ma_dph_csv.py path/to/RespiratoryDiseaseReporting*.xlsx
+python scripts/build_ma_dph_csv.py path/to/workbook.xlsx
 ```
 
-MA DPH has moved this page before (it used to live at `mass.gov/info-details/weekly-flu-report`) without changing the workbook's sheet name or columns — `build_ma_dph_csv.py` needed no code changes the last time this happened, only a fresh download from wherever the page has moved to. If the link above goes dead, search mass.gov for "respiratory illness reporting" rather than assuming the data source itself is gone.
+MA DPH has moved this page before (it used to live at `mass.gov/info-details/weekly-flu-report`) and has changed the workbook layout too (Dec 2026: new sheet name and count column, current season only) — `build_ma_dph_csv.py` recognises both known layouts and stops with a clear error naming the sheets it found if a third one appears. If the link above goes dead, search mass.gov for "respiratory illness reporting" rather than assuming the data source itself is gone.
 
 **On the academic calendar:** there is no API for university term dates, so `data/boston_academic_calendar.csv` is a hand-curated reference (the same "manual baseline" pattern as the events CSV). Term dates are validated against each school's registrar and carry a `source` column (`verified-*`, `estimate`, or `prior-year-pattern`); refresh it ~10 minutes once a year when schools publish their next calendar. `.github/workflows/academic-calendar-reminder.yml` opens a `[blocked-human]`-labeled GitHub issue every July so this refresh doesn't get forgotten between years — see `.github/academic-calendar-reminder-body.md` for the per-school checklist.
 
@@ -137,6 +137,8 @@ GitHub Actions runs the full ingestion daily at 06:00 UTC (2 AM Eastern during d
 
 To trigger a manual run: **Actions → Daily Ingestion → Run workflow**.
 
+A separate weekly job, `.github/workflows/ma-dph-refresh.yml`, refreshes `data/ma_dph_respiratory.csv` every Friday (MA DPH usually publishes on Thursdays): it downloads the all-seasons workbook, rebuilds the CSV, runs the tests, and opens (or refreshes) a PR for a human to merge if anything changed. If any step fails — the link moved, the workbook layout changed, or Actions isn't allowed to open PRs — it opens a `[blocked-human]` issue saying what to fix instead. It can also be run on demand: **Actions → Weekly MA DPH Refresh → Run workflow**.
+
 API keys (MBTA, Ticketmaster) are stored as GitHub Secrets and never touch the codebase.
 
 ---
@@ -155,7 +157,7 @@ population-pulse/
 │   ├── analysis/        # timeline alignment, lagged correlation, count/surge
 │   │                    #   regression, multiple-comparisons correction
 │   └── dashboard/       # Streamlit app
-├── tests/               # pytest suite (152 tests)
+├── tests/               # pytest suite (157 tests)
 ├── docs/                # narrated walkthrough
 └── .github/workflows/   # daily ingestion, PR test gate, academic-calendar
                           #   annual refresh reminder
@@ -561,12 +563,12 @@ In the spirit of an honest status report, not just a feature list:
 | Component | Status |
 |-----------|--------|
 | Ingestion pipeline | Working — transit, transit service level, weather, bikeshare, events, academic calendar, wastewater, hospital demand. All eight signals have a sample-data fallback. |
-| Daily GitHub Actions | Working — daily ingestion (`ingest.yml`), PR test gate (`test.yml`), annual academic-calendar refresh reminder (`academic-calendar-reminder.yml`) |
+| Daily GitHub Actions | Working — daily ingestion (`ingest.yml`), PR test gate (`test.yml`), annual academic-calendar refresh reminder (`academic-calendar-reminder.yml`), weekly MA DPH data refresh PR (`ma-dph-refresh.yml`) |
 | Dashboard | Working — reads from data branch, no secrets needed; per-pathogen wastewater series, lagged regression panel, driver correlation matrix, walk-forward validation |
 | Cross-correlation analysis | Working — `src/analysis/correlate.py`, used by the dashboard |
 | Multiple-comparisons correction | Working — `src/analysis/multiple_comparisons.py` (Benjamini-Hochberg FDR correction + lag-selection ambiguity detection across the full driver × lag family), used by the dashboard |
 | Count + surge regression | Working, in the dashboard — `src/analysis/regression.py` (Poisson/NB count models, surge-label logistic regression with AUC-ROC, walk-forward out-of-sample validation), tested against real data for all four sub-hypotheses |
-| Test suite | 152 tests, all passing |
+| Test suite | 157 tests, all passing |
 | Phase 2 event studies | Planned |
 | Second city | Architecture ready, untested |
 

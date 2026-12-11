@@ -4,6 +4,7 @@ numpy==2.4.6
 pyarrow==24.0.0
 PyYAML==6.0.1
 requests==2.33.1
+openpyxl==3.1.5        # read_excel for scripts/build_ma_dph_csv.py
 
 # Statistics
 scipy==1.17.1

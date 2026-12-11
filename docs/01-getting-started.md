@@ -133,7 +133,7 @@ Each fetcher is honest about what it does:
   that CSV with real dates; it's already wired in.
 - **Hospital demand** (`ingestion/hospital.py`) — a real
   `data/ma_dph_respiratory.csv` is already checked in. To refresh it,
-  download the "Respiratory Disease Reporting" workbook from
+  download the current Excel workbook from
   [MA DPH's viral respiratory illness reporting page](https://www.mass.gov/info-details/viral-respiratory-illness-reporting)
   and run `python scripts/build_ma_dph_csv.py path/to/workbook.xlsx` — the
   workbook isn't in the CSV's format, so it can't just be saved over it.
@@ -150,9 +150,10 @@ Phase 1's promised rigor: `lagged_cross_correlation` now reports confidence
 intervals and p-values, `src/analysis/multiple_comparisons.py` corrects for
 testing many drivers/lags at once (and flags ambiguous lag picks), and
 `regression.py` supports walk-forward out-of-sample validation. The MA DPH
-weekly download stayed manual on purpose — see README's "Data sources" for
-why — but got provisional-tail handling instead so a partial latest week
-doesn't get mistaken for a real drop.
+weekly download got provisional-tail handling so a partial latest week
+doesn't get mistaken for a real drop, and is now refreshed by a weekly
+GitHub Actions job (`ma-dph-refresh.yml`) that opens a PR for review —
+see README's "Automated pipeline".
 
 What's still ahead:
 

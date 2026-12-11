@@ -2,17 +2,29 @@
 workbook into the ``timestamp,metric,value`` CSV that ``hospital.py``'s Tier 1
 (``CACHED_PATH``) reads.
 
-Source: https://www.mass.gov/info-details/weekly-flu-report — download the
-current "Respiratory Disease Reporting" workbook (it includes all prior
-seasons in its "Visits by week" sheet, so a single file is usually enough).
+Source: https://www.mass.gov/info-details/viral-respiratory-illness-reporting
+(previously at .../weekly-flu-report). The all-seasons workbook has a stable
+download link: https://www.mass.gov/doc/respiratory-illness-reporting-dashboard-data/download
+MA DPH has published two workbook
+layouts, and both are accepted:
+
+- "Respiratory Disease Reporting": a "Visits by week" sheet covering all
+  prior seasons, counts in "Number of broad acute respiratory visits".
+- "Viral Respiratory Illness" page export (from Dec 2026): a
+  "Respiratory hospital visits" sheet covering the *current season only*,
+  counts in "Number of acute respiratory visits". Same underlying series --
+  settled weeks match the older layout to within ~0.5%.
 
 Usage:
-    python scripts/build_ma_dph_csv.py path/to/RespiratoryDiseaseReporting*.xlsx [more files...]
+    python scripts/build_ma_dph_csv.py [--replace] path/to/workbook.xlsx [more files...]
 
-Multiple files can be passed (e.g. an older archive plus the current-season
-file); rows are concatenated and de-duplicated by (timestamp, metric),
-preferring the *last* file listed for any overlapping weeks — pass the most
-up-to-date file last.
+By default the existing ``data/ma_dph_respiratory.csv`` is kept as the
+lowest-priority input, so a current-season-only workbook adds and revises
+weeks without erasing earlier seasons. Pass ``--replace`` to rebuild from
+the given workbooks alone. Rows are de-duplicated by (timestamp, metric),
+preferring the *last* file listed for any overlapping week -- pass the most
+up-to-date file last. A newer file always wins, which is how upward
+revisions to the provisional tail (see hospital.py) are picked up.
 """
 
 from __future__ import annotations
@@ -31,23 +43,43 @@ _VISIT_TYPE_TO_METRIC = {
 }
 
 
+# Known workbook layouts: (sheet name, weekly-count column).
+_LAYOUTS = [
+    ("Visits by week", "Number of broad acute respiratory visits"),
+    ("Respiratory hospital visits", "Number of acute respiratory visits"),
+]
+
+
 def _extract(path: Path) -> pd.DataFrame:
-    df = pd.read_excel(path, sheet_name="Visits by week")
+    sheets = pd.ExcelFile(path).sheet_names
+    for sheet, value_col in _LAYOUTS:
+        if sheet in sheets:
+            break
+    else:
+        raise SystemExit(
+            f"{path}: no recognised sheet (expected one of "
+            f"{[s for s, _ in _LAYOUTS]}, found {sheets})"
+        )
+    df = pd.read_excel(path, sheet_name=sheet)
     df = df[(df["Group"] == "Statewide") & (df["Subgroup"] == "Statewide")]
     df = df[df["Visit type"].isin(_VISIT_TYPE_TO_METRIC)]
 
     return pd.DataFrame({
         "timestamp": pd.to_datetime(df["Week Start Date"]).dt.strftime("%Y-%m-%d"),
         "metric": df["Visit type"].map(_VISIT_TYPE_TO_METRIC),
-        "value": df["Number of broad acute respiratory visits"].astype(int),
+        "value": df[value_col].astype(int),
     })
 
 
-def main(paths: list[str]) -> None:
+def main(argv: list[str]) -> None:
+    replace = "--replace" in argv
+    paths = [a for a in argv if a != "--replace"]
     if not paths:
-        raise SystemExit("Usage: python scripts/build_ma_dph_csv.py <workbook.xlsx> [...]")
+        raise SystemExit("Usage: python scripts/build_ma_dph_csv.py [--replace] <workbook.xlsx> [...]")
 
     frames = [_extract(Path(p)) for p in paths]
+    if not replace and OUT_PATH.exists():
+        frames.insert(0, pd.read_csv(OUT_PATH, dtype={"timestamp": str}))
     combined = pd.concat(frames, ignore_index=True)
     combined = combined.drop_duplicates(subset=["timestamp", "metric"], keep="last")
     combined = combined.sort_values(["metric", "timestamp"]).reset_index(drop=True)
