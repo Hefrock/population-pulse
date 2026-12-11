@@ -89,15 +89,18 @@ def _date_to_epiweek(d: datetime.date) -> int:
 
 
 def _epiweek_to_timestamp(epiweek: int, timezone: str) -> pd.Timestamp:
-    """Convert YYYYWW epiweek to a timezone-aware Sunday timestamp.
+    """Convert YYYYWW epiweek to a timezone-aware timestamp of the week's start Sunday.
 
-    Uses ISO week as an approximation of MMWR week. They share the same week-1
-    anchor (week containing Jan 4) but differ in start day (ISO=Monday,
-    MMWR=Sunday). For weekly correlation this is a ≤1-day offset, which is
-    acceptable at weekly resolution.
+    Weekly sources are stamped with their week's *start* Sunday, which
+    ``correlate.align``'s Sunday-Saturday bins file under the week it
+    describes (see ``correlate.WEEKLY``). Uses ISO week as an approximation of
+    MMWR week: they share the week-1 anchor (week containing Jan 4) but ISO
+    weeks start Monday, so the MMWR week's Sunday is the day before the ISO
+    Monday.
     """
     year, week = divmod(epiweek, 100)
-    dt = datetime.datetime.strptime(f"{year}-W{week:02d}-0", "%G-W%V-%w")
+    monday = datetime.datetime.strptime(f"{year}-W{week:02d}-1", "%G-W%V-%u")
+    dt = monday - datetime.timedelta(days=1)
     return pd.Timestamp(dt).tz_localize(
         timezone, nonexistent="shift_forward", ambiguous=False
     )

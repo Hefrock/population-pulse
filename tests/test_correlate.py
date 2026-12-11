@@ -121,7 +121,7 @@ def test_lagged_cross_correlation_detects_planted_lag():
     assert result.best_lag == 2
     assert result.best_corr > 0.99
     assert result.best_pvalue < 0.001
-    assert result.ci_low[result.best_lag] > 0
+    assert result.ci_low[result.lags.index(result.best_lag)] > 0
     assert result.ambiguous is False
 
 
@@ -149,7 +149,7 @@ def test_lagged_cross_correlation_ci_excludes_zero_for_strong_imperfect_signal()
     )
     assert result.best_lag == 2
     assert 0 < result.best_corr < 1
-    assert result.ci_low[result.best_lag] > 0
+    assert result.ci_low[result.lags.index(result.best_lag)] > 0
     assert result.ambiguous is False
 
 
@@ -222,8 +222,8 @@ def test_lagged_cross_correlation_deseasonalize():
     t = pd.date_range("2024-01-07", periods=26, freq="W", tz="UTC")
     s = pd.Series(np.random.default_rng(0).normal(size=26), index=t)
     result = lagged_cross_correlation(s, s, max_lag=4, deseasonalize=True)
-    assert len(result.lags) == 5
-    assert len(result.correlations) == 5
+    assert result.lags == list(range(-4, 5))  # both directions by default
+    assert len(result.correlations) == 9
 
 
 def test_driver_correlation_matrix_detects_correlated_pair():
@@ -269,7 +269,7 @@ def test_scan_drivers_runs_every_driver_against_the_response():
     results = scan_drivers(aligned, "hospital_demand", max_lag=4, deseasonalize=False)
     assert set(results.keys()) == {"a", "b"}
     for result in results.values():
-        assert len(result.lags) == 5
+        assert result.lags == list(range(-4, 5))
 
 
 def test_scan_drivers_defaults_to_every_non_response_column():
@@ -301,3 +301,70 @@ def test_scan_drivers_skips_drivers_with_too_little_data():
     results = scan_drivers(aligned, "hospital_demand", max_lag=4, deseasonalize=False)
     assert "good" in results
     assert "too_short" not in results
+
+
+# --- Two-sided lag scan + epidemiological-week alignment ---------------------
+
+def test_lagged_cross_correlation_detects_driver_that_follows_response():
+    """A driver that moves 2 weeks *after* the response must come out at lag
+    -2 and be flagged as following, not as a leading indicator."""
+    rng = np.random.default_rng(7)
+    n = 80
+    t = pd.date_range("2024-01-07", periods=n, freq="W", tz="UTC")
+    response = pd.Series(rng.standard_normal(n), index=t)
+    driver = response.shift(2)  # driver[t] = response[t-2]
+    result = lagged_cross_correlation(driver, response, max_lag=6, deseasonalize=False)
+    assert result.best_lag == -2
+    assert result.driver_follows is True
+    assert result.best_corr > 0.99
+
+
+def test_min_lag_zero_restores_lead_only_scan():
+    t = pd.date_range("2024-01-07", periods=40, freq="W", tz="UTC")
+    s = pd.Series(np.random.default_rng(0).normal(size=40), index=t)
+    result = lagged_cross_correlation(s, s, max_lag=4, deseasonalize=False, min_lag=0)
+    assert result.lags == [0, 1, 2, 3, 4]
+
+
+def test_deseasonalized_same_week_peaks_are_not_reported_as_negative_lead():
+    """Regression test for the wastewater Influenza A artifact.
+
+    Two series sharing the same winter bumps, the driver three weeks behind
+    the response, are strongly positively related at lag -3. Subtracting a rolling mean gives each
+    bump negative side lobes, so a lead-only scan (lags 0..8) picks a large
+    *negative* correlation several weeks out. Scanning both directions must
+    find the real, positive peak instead.
+    """
+    n = 208
+    t = pd.date_range("2022-01-01", periods=n, freq="W-SAT", tz="UTC")
+    k = np.arange(n)
+    bumps = lambda centre: sum(np.exp(-0.5 * ((k - c) / 4) ** 2) for c in range(centre, n, 52))
+    rng = np.random.default_rng(5)
+    response = pd.Series(bumps(20) + rng.normal(scale=0.05, size=n), index=t)
+    driver = pd.Series(bumps(23) + rng.normal(scale=0.05, size=n), index=t)  # follows by 3
+
+    lead_only = lagged_cross_correlation(driver, response, max_lag=8, min_lag=0)
+    assert lead_only.best_lag > 0 and lead_only.best_corr < 0  # the artifact: a side lobe wins
+
+    both = lagged_cross_correlation(driver, response, max_lag=8)
+    assert both.best_lag == -3
+    assert both.best_corr > 0.8
+    assert both.driver_follows
+
+
+def test_align_puts_sunday_stamped_week_with_the_days_it_covers():
+    """MA DPH/FluView rows are stamped with their week's start Sunday; daily
+    drivers measured Sunday-Saturday of that same week must share its bin."""
+    weekly = pd.DataFrame({
+        "timestamp": [pd.Timestamp("2026-10-25", tz="America/New_York")],  # Sun
+        "value": [100],
+    })
+    daily = pd.DataFrame({
+        "timestamp": pd.date_range("2026-10-25", "2026-10-31", freq="D", tz="America/New_York"),
+        "value": 1,
+    })
+    aligned = align({"hospital_demand": weekly, "driver": daily})
+    assert len(aligned) == 1
+    row = aligned.iloc[0]
+    assert row["hospital_demand"] == 100 and row["driver"] == 7
+    assert aligned.index[0].day_name() == "Saturday"

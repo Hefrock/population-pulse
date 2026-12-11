@@ -28,15 +28,30 @@ import pandas as pd
 from scipy import stats
 
 
+# Weekly bins run Sunday-Saturday and are labelled by their Saturday, to
+# match the CDC/MMWR epidemiological week every weekly health source uses
+# (MA DPH, CDC FluView). Weekly sources are stamped with their week's *start*
+# Sunday, which this rule bins into the week it actually describes. Pandas'
+# plain "W" (= "W-SUN", Monday-Sunday bins labelled by Sunday) put that
+# Sunday stamp into the *previous* week's bin, so hospital demand sat one
+# week earlier than every daily driver measured over the same days -- a
+# silent one-week shift in every lag result.
+WEEKLY = "W-SAT"
+
+
 def align(
     signals: dict[str, pd.DataFrame],
-    resolution: str = "W",
+    resolution: str = WEEKLY,
 ) -> pd.DataFrame:
     """Resample each signal to ``resolution`` and join on timestamp.
 
     ``signals`` maps a name to a DataFrame with a ``timestamp`` column and a
     numeric ``value`` column (multi-row signals like transit are summed across
     their sub-categories first). Returns a wide frame indexed by period.
+
+    The default ``WEEKLY`` resolution bins Sunday-Saturday epidemiological
+    weeks labelled by their Saturday; weekly sources must stamp each row
+    with its week's start Sunday (see ``WEEKLY``).
     """
     series = {}
     for name, df in signals.items():
@@ -137,6 +152,12 @@ class CrossCorrResult:
     ambiguous: bool
     deseasonalized: bool
 
+    @property
+    def driver_follows(self) -> bool:
+        """True when the best lag is negative: the driver moves *after* the
+        response, so it can't be a leading indicator of it."""
+        return self.best_lag < 0
+
 
 def _fisher_ci(r: float, n: int, alpha: float = 0.05) -> tuple[float, float]:
     """``1 - alpha`` confidence interval for a Pearson r via the Fisher z-transform.
@@ -181,12 +202,23 @@ def lagged_cross_correlation(
     max_lag: int = 8,
     deseasonalize: bool = True,
     alpha: float = 0.05,
+    min_lag: int | None = None,
 ) -> CrossCorrResult:
-    """Correlate ``driver`` against ``response`` at lags 0..``max_lag``.
+    """Correlate ``driver`` against ``response`` at lags ``min_lag``..``max_lag``.
 
     A positive lag means the driver *leads* the response (driver at time t vs
     response at t+lag) — the direction we expect if population surges precede
-    hospital demand.
+    hospital demand. A negative lag means the driver *follows* it.
+
+    ``min_lag`` defaults to ``-max_lag``, i.e. both directions are scanned.
+    Scanning only lags >= 0 is a trap when the real peak is at or just below
+    zero: deseasonalizing (subtracting a rolling mean) gives every peak a
+    negative "side lobe" a few weeks either side, so a one-sided scan can
+    report that side lobe as a strong *negative* leading correlation that is
+    nothing but a mirror image of the true same-week relationship. This is
+    exactly what happened with wastewater Influenza A (lag 4, r = -0.45);
+    see README's "What we've found so far". Pass ``min_lag=0`` only when you
+    deliberately want lead-only lags (e.g. choosing a lag to predict with).
 
     If ``deseasonalize`` is set, both series have a rolling seasonal mean
     removed first, which guards against the "everything trends together in
@@ -199,8 +231,12 @@ def lagged_cross_correlation(
     ``|correlation|`` is not a reliable basis for picking one lag as *the*
     result on its own.
     """
+    if min_lag is None:
+        min_lag = -max_lag
+    if min_lag > max_lag:
+        raise ValueError("min_lag must be <= max_lag.")
     df = pd.concat({"driver": driver, "response": response}, axis=1).dropna()
-    if len(df) < max_lag + 3:
+    if len(df) < max(abs(min_lag), abs(max_lag)) + 3:
         raise ValueError("Not enough overlapping data points for this lag range.")
 
     d = df["driver"].astype(float)
@@ -210,15 +246,16 @@ def lagged_cross_correlation(
         d = seasonal_residual(d)
         r = seasonal_residual(r)
 
-    lags = list(range(0, max_lag + 1))
+    lags = list(range(min_lag, max_lag + 1))
+    n = len(d)
     corrs, pvalues, n_obs = [], [], []
     for lag in lags:
         # Strip the index before correlating: pandas .corr() aligns by index,
-        # so d.iloc[:-lag] and r.iloc[lag:] (different index ranges) would
-        # intersect and compare the same timestamps rather than the intended
-        # positional shift. Using .values avoids this.
-        x = d.values if lag == 0 else d.values[:-lag]
-        y = r.values if lag == 0 else r.values[lag:]
+        # so two differently-shifted slices would intersect and compare the
+        # same timestamps rather than the intended positional shift. Using
+        # .values avoids this. Driver at t vs response at t + lag.
+        x = d.values[max(0, -lag): n - max(0, lag)]
+        y = r.values[max(0, lag): n - max(0, -lag)]
         with warnings.catch_warnings():
             # scipy warns (and returns NaN, NaN) on constant input rather than
             # raising — same degenerate case the old .corr()-based NaN handling
@@ -265,6 +302,7 @@ def scan_drivers(
     drivers: list[str] | None = None,
     max_lag: int = 8,
     deseasonalize: bool = True,
+    min_lag: int | None = None,
 ) -> dict[str, CrossCorrResult]:
     """Run ``lagged_cross_correlation`` for every driver against ``response``.
 
@@ -289,7 +327,7 @@ def scan_drivers(
         try:
             results[driver] = lagged_cross_correlation(
                 aligned[driver], aligned[response],
-                max_lag=max_lag, deseasonalize=deseasonalize,
+                max_lag=max_lag, deseasonalize=deseasonalize, min_lag=min_lag,
             )
         except ValueError:
             continue
