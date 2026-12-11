@@ -49,7 +49,7 @@ respiratory-demand proxy. See "Known limitations" for details.
    - Weather (temperature, apparent temperature, precipitation)
    - Events (Sports and Music events via Ticketmaster; civic events via Boston.gov)
    - Academic calendar (student population in/out of the city — ~150K students across 8 universities)
-   - Wastewater viral surveillance (SARS-CoV-2, Influenza A/B, RSV — real Deer Island data via WastewaterSCAN, the leading indicator of respiratory demand)
+   - Wastewater viral surveillance (SARS-CoV-2, Influenza A/B, RSV — real Deer Island data via WastewaterSCAN; hypothesised as a leading indicator of respiratory demand, and so far the strongest *same-week* signal)
    - Hospital demand — **respiratory-illness** ED visits + admissions (MA DPH weekly data, 2019–present — the dependent variable; CDC FluView ILI is the automated fallback). Not all-cause hospital demand; see "Known limitations"
 
 2. **Stores data on a `data` branch** — the dashboard reads from there, so the app has no secrets or API calls of its own.
@@ -71,7 +71,7 @@ Four sub-hypotheses, each with a different expected lag:
 
 These are analyzed separately because they'd confound each other in a single correlation — everything trends together in winter.
 
-**Wastewater is the standout leading indicator:** respiratory virus shed in stool appears in municipal sewage ~4–10 days *before* the matching clinical surge, so it's expected to *precede* hospital demand (a positive lead lag is the result we look for). The **academic calendar** is a large population driver — the ~150K students who arrive and leave each semester move the city's denominator on the scale of a major event.
+**Wastewater is the standout leading indicator:** respiratory virus shed in stool appears in municipal sewage ~4–10 days *before* the matching clinical surge, so it's expected to *precede* hospital demand (a positive lead lag is the result we look for). So far, at weekly resolution, it moves in the same week as ED demand rather than ahead of it — see "What we've found so far". The **academic calendar** is a large population driver — the ~150K students who arrive and leave each semester move the city's denominator on the scale of a major event.
 
 ---
 
@@ -157,7 +157,7 @@ population-pulse/
 │   ├── analysis/        # timeline alignment, lagged correlation, count/surge
 │   │                    #   regression, multiple-comparisons correction
 │   └── dashboard/       # Streamlit app
-├── tests/               # pytest suite (157 tests)
+├── tests/               # pytest suite (162 tests)
 ├── docs/                # narrated walkthrough
 └── .github/workflows/   # daily ingestion, PR test gate, academic-calendar
                           #   annual refresh reminder
@@ -177,59 +177,67 @@ Phase 2 (planned) will run matched-baseline event studies — comparing event da
 
 ## What we've found so far
 
-**tl;dr:** As of the latest full scan (Dec 2026 data; 7 drivers × lags 0–8,
-375 usable weeks of respiratory ED demand through 2026-08-30 after excluding
-the 8-week provisional tail), **15 of 63 driver-lag tests survive
-Benjamini-Hochberg correction for multiple comparisons** (16 are significant
-before correcting). `wastewater: Influenza A` is the cleanest surviving
-result — lag 4, corr −0.45, corrected p≈5e-9, and *not* flagged ambiguous
-(its best lag is unambiguously better than the runner-up). `transit` (lag 8),
-`bikeshare` (lag 0), and `wastewater: SARS-CoV-2` (lag 2) also survive
-correction, but each is flagged **ambiguous** — the confidence interval
-around its best lag overlaps the runner-up lag's, so the specific lag number
-shouldn't be trusted, only "this driver relates to hospital demand somehow."
-`weather`, `academic_calendar`, and `wastewater: RSV` do not survive
-correction. The newer `transit_service_level` signal (accumulating since
-Aug 2026) doesn't enter the scan yet: it has no overlap with the
-non-provisional ED weeks. Re-running the identical scan on the Aug 2026
-snapshot of the `data` branch gives the same four survivors at the same lags
-with near-identical correlations (14 of 63 then) — so the extra Jun–Aug 2026
-ED weeks didn't change the picture, as expected for low-information summer
-weeks. (An earlier version of this section reported "13 of 72" across 8
-drivers; that count included `transit_service_level` and isn't reproducible
-on current code.) This full-scan,
-corrected view (`src/analysis/multiple_comparisons.py`, exposed in the
-dashboard's Driver correlation matrix) replaced an earlier practice of
-reporting each driver's own best lag in isolation, which overstated how many
-"significant" results there really were — see "The full cross-driver
-picture" below for what changed and why. The dashboard also now supports
-walk-forward (expanding-window) out-of-sample validation
-(`src/analysis/regression.py`), so a driver's in-sample fit can be checked
-against genuinely held-out future weeks rather than trusted at face value.
+**tl;dr (Dec 2026, after correcting two analysis bugs — see "Correction"
+below):** wastewater moves *with* respiratory ED demand, not ahead of it.
+Scanning lags −8 to +8 weeks across 7 drivers (119 driver-lag tests, 380
+usable weeks of respiratory ED demand through the week ending 2026-10-10,
+after excluding the 8-week provisional tail), every driver has at least one
+lag that survives Benjamini-Hochberg correction (36 of 119 tests; 46 before
+correcting), but only the wastewater results are strong:
 
-The older, driver-by-driver univariate results below (wastewater's lag-0
-story, the transit/weather/bikeshare backfill) are still accurate as
-described and are kept for the methodology lessons they carry — just read
-them knowing the corrected full-scan numbers above are the current
-higher-confidence picture. **Wastewater's
-lag-0 finding (Influenza A/RSV, AUC 0.67–0.68, p<0.01) no longer reproduces
-as the pipeline's automatic "best lag" pick** — `lagged_cross_correlation`
-now selects lag 4 for Influenza A and lag 7 for RSV, neither of which is a
-useful predictor (AUC 0.41/0.61, not significant). The signal at lag 0
-specifically hasn't gone away — tested directly it's *stronger* than the
-original headline (AUC 0.74/0.73, now also significant in the
-Negative-Binomial count model, p=0.009/0.012) — but it loses the automatic
-selection by a hair's-breadth margin in raw correlation (+0.44 vs. −0.45)
-that a single upstream data revision was enough to flip. That's a real
-finding about the fragility of `argmax(abs(corr))` lag-selection on close
-calls, not a sign wastewater stopped mattering. A separate, genuine
-accumulation bug (`wastewater`/`hospital_demand`/`academic_calendar` weren't
-merging history like `transit`/`weather` already did, so the daily cron was
-silently eroding both back to a ~365-day window every night) is also fixed
-now — that stops future erosion, but doesn't undo the data revision already
-baked into today's wastewater values. See "Update" below for the full
-account. Academic calendar is unchanged (its real history wasn't part of
-this backfill). Details and caveats below.
+| Driver | Best lag | Correlation | Corrected p | Reading |
+|---|---|---|---|---|
+| `wastewater: Influenza A` | 0 (tied with −1) | +0.67 | ≈2e-25 | Same week as ED demand |
+| `wastewater: RSV` | −1 | +0.42 | ≈2e-8 | Follows ED demand by ~1 week |
+| `wastewater: SARS-CoV-2` | −1 | +0.37 | ≈2e-6 | Follows ED demand by ~1 week |
+| `academic_calendar` | −1 | −0.36 | 0.005 | Follows; ambiguous |
+| `bikeshare` | +1 | −0.27 | <0.001 | Leads by ~1 week; ambiguous |
+| `transit` | 0 | −0.17 | 0.005 | Same week; weak |
+| `weather` | −6 | −0.15 | 0.016 | Weak, implausible lag; ambiguous |
+
+A negative lag means the driver moves *after* ED demand, so it can't be used
+to predict it. Influenza A wastewater is the standout: same-week, r = +0.67,
+and it holds up out of sample (walk-forward surge AUC 0.87, below). So
+wastewater is a strong *concurrent* measure of respiratory activity, but at
+weekly resolution it is not the 1–2 week leading indicator this project
+hypothesised. `transit_service_level` overlaps only ~9 non-provisional ED
+weeks so far, too few to test.
+
+**Correction (Dec 2026): the earlier "Influenza A wastewater at lag 4,
+r = −0.45" headline was an artifact, not a finding.** Two bugs combined:
+
+1. **A one-week date misalignment.** MA DPH (and CDC FluView) stamp each
+   Sunday–Saturday week with its start Sunday, but `align()` used pandas'
+   default weekly bins (Monday–Sunday, labelled by Sunday), which filed that
+   Sunday under the *previous* week. Hospital demand therefore sat one week
+   earlier than every daily driver measured over the same days, shifting
+   every lag result by one week. `align()` now bins Sunday–Saturday
+   epidemiological weeks (`correlate.WEEKLY = "W-SAT"`).
+2. **A lead-only lag scan.** `lagged_cross_correlation` only tested lags
+   0..8 (driver leading). Deseasonalizing subtracts a 13-week rolling mean,
+   which gives every winter peak negative "side lobes" a few weeks either
+   side. The real Influenza A peak sat at a negative lag (just outside the
+   scan), so the largest |correlation| the scan *could* see was a side lobe:
+   a strong-looking but meaningless negative correlation at lag 4. The scan
+   now covers −8..+8 by default, and the dashboard says when a driver follows
+   demand rather than leading it. `tests/test_correlate.py` has regression
+   tests for both.
+
+With both fixes, the same data gives Influenza A a same-week correlation of
++0.67, and the walk-forward surge AUC goes from 0.35 (worse than chance) to
+0.87. This also explains the "lag flip" puzzle in the sections below: the
+lag-0 wastewater signal never went away. The automatic lag pick was choosing
+between a real peak just outside its window and a side lobe inside it, so a
+small data revision was enough to swap them.
+
+Read the older sections below as history: their lag numbers came from the
+pre-fix code, which shifted every lag by one week and only scanned leading
+lags. Where a section's conclusion depends on that, it carries a note.
+
+> **Historical (pre-Dec 2026 code).** The lag-4 / lag-7 picks discussed in
+> this subsection were side-lobe artifacts of the lead-only scan plus the
+> one-week date misalignment described in "Correction" above. The lag-0
+> results in the first column were the real signal all along.
 
 This is the honest result of running the pipeline end-to-end on ~3.5 years of
 real data (WastewaterSCAN wastewater + MA DPH respiratory ED visits, Dec 2022 –
@@ -302,6 +310,10 @@ its NB p-value (0.07) falls just short of conventional significance.
 Academic calendar is unchanged from before (its real history wasn't part of
 this backfill) and remains the same single borderline result it was.
 
+> **Note (Dec 2026):** these lags predate the date-alignment and two-sided
+> scan fixes. Under the corrected code transit's best lag is 0 (r = −0.17) and
+> weather's is −6; see the tl;dr table for current values.
+
 **Caveat on transit's lag:** lag 8 (two months) is a long delay for a
 "commute crowding now, ED visits later" causal story to be mechanistically
 plausible — incubation and care-seeking don't usually take two months. A more
@@ -310,6 +322,12 @@ series move with the academic year/winter approach on a multi-week offset)
 rather than a real leading-indicator relationship. Worth treating as
 descriptive, not as evidence for the commute hypothesis specifically, until a
 matched-baseline study (Phase 2) can separate the two.
+
+> **Superseded (Dec 2026):** the accumulation bug described here was real
+> and is fixed, but the explanation for the lag flip was not. The flip came
+> from the one-sided lag scan picking a deseasonalization side lobe, made
+> worse by a one-week date misalignment (see "Correction" above). With both
+> fixed, Influenza A's automatic pick is lag 0 again.
 
 **Update — the accumulation bug is fixed, but the lag-0 finding still
 doesn't auto-reproduce:** re-running the wastewater lag search above (same
@@ -348,30 +366,28 @@ practical lesson is narrower than "the finding disappeared": a single scalar
 downstream predictive value (AUC, regression p-value) when two lags are this
 close, and that's true for any driver, not just wastewater.
 
-**Events now overlap hospital demand — but not enough to test properly
-yet:** Ticketmaster and Boston.gov civic events are *upcoming-events* APIs
+**Events now overlap hospital demand — no detectable signal yet:**
+Ticketmaster and Boston.gov civic events are *upcoming-events* APIs
 (rolling ~365 days forward), so any single day's `events` snapshot has zero
 date overlap with historical `hospital_demand`. `run.py` therefore maintains
 `events_archive.parquet`: each day's snapshot is folded into a running
 history (deduplicated by date + event name) instead of being overwritten.
 Started 2025-10-21, the archive now overlaps non-provisional
-`hospital_demand` by **45 weeks** (Oct 2025 – Aug 2026) — the first
-event-level overlap the project has had. A first look (Dec 2026) is a
-textbook case of the seasonal trap from `docs/01-getting-started.md` §7:
-raw weekly event count vs. respiratory ED demand gives r = −0.60 (p<0.001,
-lag 0), because events cluster in spring/summer while respiratory demand
-peaks in winter. Deseasonalized (`lagged_cross_correlation`'s default),
-that collapses to r = −0.06 (p=0.71) with nothing above |0.06| at any lag
-0–4 — **no detectable event signal yet.** Treat this as preliminary: 45
-weeks is a short series, the rolling seasonal mean can only remove local
-trend (there's no prior-year baseline to compare against), and a weekly
-event *count* dilutes single-day gatherings. Phase 2's matched-baseline
-event studies remain the real test.
+`hospital_demand` by **51 weeks** (weeks ending 2025-10-25 to 2026-10-10).
+Weekly event count vs. respiratory ED demand is a textbook case of the
+seasonal trap from `docs/01-getting-started.md` §7: raw, r = −0.65, because
+events cluster in spring/summer while respiratory demand peaks in winter.
+Deseasonalized (`lagged_cross_correlation`'s default), nothing exceeds
+|r| = 0.07 at any lag from −4 to +4 (best p = 0.66): **no detectable event
+signal.** Treat this as preliminary: it's barely a year of overlap, the
+rolling seasonal mean can only remove local trend, and a weekly event
+*count* dilutes single-day gatherings. Phase 2's matched-baseline event
+studies remain the real test.
 
 ### The full cross-driver picture, with multiple-comparisons correction
 
 Every number in the sections above tests one driver against respiratory ED
-demand in isolation, scanning lags 0–8 and picking the best one — but running
+demand in isolation, scanning a range of lags and picking the best one — but running
 that many tests and reporting only the best result inflates how many
 "discoveries" look real (the classic multiple-comparisons problem), and none
 of it controls for the drivers being correlated with *each other* (transit,
@@ -382,31 +398,36 @@ false-discovery-rate correction and flags each driver's best lag as
 exposed in the dashboard's "Driver correlation matrix" view (Correlation &
 Regression tab), computed live against whatever data is currently loaded.
 
-As of this refresh (Dec 2026): 15 of 63 driver-lag tests across 7 drivers
-survive correction. `wastewater: Influenza A` is the strongest and least
-ambiguous surviving result; `transit`, `wastewater: SARS-CoV-2`, and
-`bikeshare` survive but with ambiguous best-lag selection; `weather`,
-`academic_calendar`, and `wastewater: RSV` do not survive;
-`transit_service_level` can't be tested yet (no overlap with non-provisional
-ED weeks).
+As of this refresh (Dec 2026, corrected code, lags −8..+8): 36 of 119
+driver-lag tests across 7 drivers survive correction; see the tl;dr table
+for each driver's best lag. Many of the 36 are neighbouring lags of the same
+strong peak (e.g. 14 of Influenza A's 17 lags), so count *drivers*, not
+tests: every driver has at least one surviving lag, but only the three
+wastewater pathogens are strong. Six of the seven best lags are flagged
+**ambiguous**. `transit_service_level` can't be tested yet (~9 overlapping
+non-provisional ED weeks).
 
 **Surviving correction is not the same as predicting.** Walk-forward
-(expanding-window, out-of-sample) surge AUC-ROC for each survivor at its
-selected lag, on the same Dec 2026 data:
+(expanding-window, out-of-sample) surge AUC-ROC for each surviving driver,
+on the same Dec 2026 data. Prediction needs a driver known in advance, so
+each is fitted at its best lag if ≥ 0, otherwise at lag 0 (same week):
 
 | Driver @ lag | In-sample AUC | Out-of-sample AUC | Per-fold spread |
 |---|---|---|---|
-| `wastewater: Influenza A` @ 4 | 0.41 | 0.35 | 0.24–0.45 |
-| `wastewater: SARS-CoV-2` @ 2 | 0.59 | 0.42 | 0.07–0.77 |
-| `transit` @ 8 | 0.55 | 0.75 | 0.58–0.83 |
-| `bikeshare` @ 0 | 0.66 | 0.69 | 0.51–0.95 |
+| `wastewater: Influenza A` @ 0 | 0.75 | 0.87 | 0.74–0.99 |
+| `wastewater: RSV` @ 0 | 0.69 | 0.81 | 0.56–0.99 |
+| `weather` @ 0 | 0.67 | 0.73 | 0.56–0.95 |
+| `wastewater: SARS-CoV-2` @ 0 | 0.63 | 0.71 | 0.38–0.97 |
+| `bikeshare` @ 1 | 0.67 | 0.68 | 0.51–0.95 |
+| `academic_calendar` @ 0 | 0.61 | 0.58 | 0.08–1.00 |
+| `transit` @ 0 | 0.51 | 0.40 | 0.18–0.59 |
 
-The two wastewater drivers' selected lags don't predict surges out of sample
-— consistent with the lag-selection story above (the useful wastewater
-signal is at lag 0, which `argmax(abs(corr))` doesn't pick). `transit` and
-`bikeshare` hold up better, but with only 3–5 folds and wide fold-to-fold
-swings that's weak evidence, and transit's lag-8 caveat (likely seasonal
-confounding) still applies. These numbers will keep moving as more history
+Same-week Influenza A and RSV wastewater separate "surge" from "normal" weeks
+well on weeks the model never saw, which makes them useful for *nowcasting*.
+They don't help forecast ahead at weekly resolution. Everything else is
+weaker or unstable across folds (3–5 folds each, wide swings). Transit no
+longer predicts anything out of sample; its earlier lag-8 result was
+shifted by the date bug. These numbers will keep moving as more history
 accumulates — check the dashboard rather than trusting this snapshot
 indefinitely.
 
@@ -532,8 +553,11 @@ In the spirit of an honest status report, not just a feature list:
   originally fetched on Jun 10 — and wastewater surveillance values are
   routinely revised after publication. That combination (a `lagged_cross_correlation`
   pick that was already a near-tie — lag 0 at +0.44 vs. lag 4 at -0.45, see
-  below — plus a guaranteed-different historical snapshot) is the resolved
-  explanation for the lag flip. All three signals are now in `run.py`'s
+  below — plus a guaranteed-different historical snapshot) was the
+  explanation given at the time for the lag flip. *Superseded (Dec 2026):*
+  the flip was actually a side-lobe artifact of the lead-only lag scan plus
+  a one-week date misalignment — see "Correction" in "What we've found so
+  far". All three signals are now in `run.py`'s
   `TIMESERIES_KEY_COLUMNS` and accumulate the same way transit/weather/bikeshare
   do, so the *next* scheduled run won't repeat this. This fixes the
   *accumulation* bug going forward, but it can't undo the Jun 18 revision
@@ -568,7 +592,7 @@ In the spirit of an honest status report, not just a feature list:
 | Cross-correlation analysis | Working — `src/analysis/correlate.py`, used by the dashboard |
 | Multiple-comparisons correction | Working — `src/analysis/multiple_comparisons.py` (Benjamini-Hochberg FDR correction + lag-selection ambiguity detection across the full driver × lag family), used by the dashboard |
 | Count + surge regression | Working, in the dashboard — `src/analysis/regression.py` (Poisson/NB count models, surge-label logistic regression with AUC-ROC, walk-forward out-of-sample validation), tested against real data for all four sub-hypotheses |
-| Test suite | 157 tests, all passing |
+| Test suite | 162 tests, all passing |
 | Phase 2 event studies | Planned |
 | Second city | Architecture ready, untested |
 

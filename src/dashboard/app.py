@@ -378,8 +378,11 @@ def _render_correlation_and_regression(
 
     st.caption(
         "Positive lag = the driver leads respiratory ED demand by that many "
-        "weeks. Deseasonalized by default to avoid spurious winter-trend "
-        "correlation."
+        "weeks; negative lag = the driver *follows* it (so it can't predict "
+        "it). Both directions are shown because deseasonalizing gives every "
+        "real peak negative side lobes a few weeks away — a lead-only view "
+        "can mistake one of those for a negative leading effect. "
+        "Deseasonalized by default to avoid spurious winter-trend correlation."
     )
 
     try:
@@ -391,8 +394,8 @@ def _render_correlation_and_regression(
         st.warning(str(exc))
         return
 
-    # Multiple-comparisons correction across this driver's own lag scan (0-8):
-    # a "significant" p-value picked out of 9 tests needs a higher bar than
+    # Multiple-comparisons correction across this driver's own lag scan (-8..8):
+    # a "significant" p-value picked out of 17 tests needs a higher bar than
     # one tested in isolation. This is a narrower family than every driver x
     # lag combination reported anywhere (e.g. in the README) -- correcting
     # across that wider scan would be stricter still.
@@ -428,14 +431,21 @@ def _render_correlation_and_regression(
         x="lag_weeks:O", y="ci_low:Q", y2="ci_high:Q",
     )
     st.altair_chart(bars + error_bars, width="stretch")
+    if result.best_lag > 0:
+        direction = f"{driver} leads by {result.best_lag} week(s)"
+    elif result.best_lag < 0:
+        direction = f"{driver} follows by {-result.best_lag} week(s)"
+    else:
+        direction = "same week"
     st.metric(
-        label=f"Strongest correlation ({driver} → respiratory ED demand)",
+        label=f"Strongest correlation ({driver} vs. respiratory ED demand)",
         value=f"{result.best_corr:+.2f}",
-        delta=f"at lag {result.best_lag} weeks",
+        delta=direction,
+        delta_color="off",
     )
     st.caption(
         f"p={result.best_pvalue:.4f} raw / p={corrected_best_pvalue:.4f} "
-        "corrected (Benjamini-Hochberg, across this driver's 9 tested lags) "
+        f"corrected (Benjamini-Hochberg, across this driver's {correction.n_tests} tested lags) "
         "at the selected lag. "
         f"{correction.n_significant_corrected} of {correction.n_tests} lags "
         f"survive correction (vs. {correction.n_significant_raw} that looked "
@@ -445,9 +455,17 @@ def _render_correlation_and_regression(
         st.warning(
             "⚠️ **The selected lag doesn't survive multiple-comparisons "
             "correction** — it looked significant when tested in isolation, "
-            "but not once accounting for all 9 lags scanned for this driver. "
+            f"but not once accounting for all {correction.n_tests} lags scanned for this driver. "
             "Treat this specific result as a candidate to re-test on new "
             "data, not a confirmed finding."
+        )
+    if result.driver_follows:
+        st.info(
+            f"**{driver} moves after respiratory ED demand, not before it** — "
+            "its strongest relationship is at a negative lag, so it tracks "
+            "demand rather than predicting it. The regression below only "
+            "uses lags ≥ 0 (a driver has to be known in advance to predict "
+            "with), so it starts at lag 0."
         )
     if result.ambiguous:
         st.warning(
@@ -630,13 +648,14 @@ def _render_wide_correction_summary(aligned: pd.DataFrame) -> None:
 
     with st.expander("Every driver, corrected together (full-scan significance check)"):
         st.caption(
-            "The lag chart above corrects one driver's own 9 tested lags "
+            "The lag chart above corrects one driver's own 17 tested lags "
             "against each other. This corrects *every* driver's *every* "
             "tested lag together — the full family of everything scanned, "
             "not just one driver's own sweep. This is the honest version of "
             "\"is this the one driver that survived, or the one that "
-            "happened to survive the most looks?\" Deseasonalized, max lag 8 "
-            "weeks (fixed, independent of the controls above)."
+            "happened to survive the most looks?\" Deseasonalized, lags -8 to "
+            "+8 weeks (fixed, independent of the controls above); a negative "
+            "best lag means the driver follows demand rather than leading it."
         )
 
         results = scan_drivers(aligned, "hospital_demand", drivers, max_lag=8, deseasonalize=True)
@@ -739,7 +758,7 @@ def main() -> None:
         return
 
     numeric_signals = _build_numeric_signals(signals)
-    aligned = align(numeric_signals, resolution="W")
+    aligned = align(numeric_signals)
     if aligned.empty:
         st.warning("No numeric signals to display for this date range.")
         return
@@ -751,7 +770,13 @@ def main() -> None:
     raw_hd = raw_signals.get("hospital_demand", pd.DataFrame())
     hd_cutoff = None
     if not raw_hd.empty and "timestamp" in raw_hd.columns:
-        hd_cutoff = provisional_cutoff(pd.to_datetime(raw_hd["timestamp"], utc=True).max())
+        # provisional_cutoff() works in week-*start* Sundays (how weekly rows
+        # are stamped), but align() labels each Sunday-Saturday week by its
+        # Saturday. Shift the cutoff by 6 days into that label space so the
+        # week that *starts* on the cutoff stays final, as hospital.py means.
+        hd_cutoff = provisional_cutoff(
+            pd.to_datetime(raw_hd["timestamp"], utc=True).max()
+        ) + pd.Timedelta(days=6)
 
     tab_overview, tab_timeline, tab_corr = st.tabs(
         ["Overview", "Timeline", "Correlation & Regression"]

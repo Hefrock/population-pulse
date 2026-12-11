@@ -25,7 +25,7 @@ pip install -r requirements.txt              # deps
 python -m src.ingestion.make_samples          # regenerate synthetic sample data
 python -m src.ingestion.run --city boston     # full ingest (writes data/boston/*.parquet)
 streamlit run src/dashboard/app.py            # dashboard
-pytest tests/ -q                              # test suite (currently 157)
+pytest tests/ -q                              # test suite (currently 162)
 ```
 
 `run.py` accepts `--start`/`--end` (ISO dates); default is the trailing 365 days.
@@ -42,7 +42,7 @@ cities/boston.yaml         # the single place Boston-specific facts live
 src/providers/base.py      # abstract CityDataProvider (one fetch_* per signal)
 src/providers/boston.py    # concrete Boston provider — delegates to ingestion/
 src/ingestion/*.py         # one fetcher per source; returns a tidy DataFrame
-src/analysis/correlate.py  # align(), seasonal_residual(), lagged_cross_correlation(), driver_correlation_matrix(), scan_drivers()
+src/analysis/correlate.py  # WEEKLY bins, align(), seasonal_residual(), lagged_cross_correlation() (two-sided lags), driver_correlation_matrix(), scan_drivers()
 src/analysis/regression.py # multi-driver lagged Poisson/NB regression + surge-label logistic regression (AUC-ROC); driver_vif(); walk_forward_validate_count()/walk_forward_validate_logistic()
 src/analysis/multiple_comparisons.py  # Benjamini-Hochberg FDR correction + lag-selection ambiguity detection across a scan_drivers() family; summarize_scan()
 src/dashboard/app.py       # Streamlit; reads Parquet, no API keys — uses correlate + regression + multiple_comparisons
@@ -157,6 +157,21 @@ them block unrelated work.
   Poisson p-values are wildly overconfident (overdispersion); NB is the
   better-specified model even though it needs more data to fit cleanly. See
   README's "What we've found so far" for a worked example.
+- **Weekly bins are Sunday-Saturday epidemiological weeks.** `align()`
+  defaults to `correlate.WEEKLY` (`"W-SAT"`, labelled by Saturday) and
+  weekly sources must stamp each row with its week's *start Sunday* (MA DPH
+  does; `cdc_fluview._epiweek_to_timestamp` does). Don't pass pandas' plain
+  `"W"` (Monday-Sunday): it files a Sunday stamp under the previous week,
+  which silently shifted every hospital-demand lag by one week until Dec
+  2026. Dashboard code comparing `aligned.index` with
+  `hospital.provisional_cutoff()` must add 6 days (start-Sunday to
+  label-Saturday).
+- **Lag scans are two-sided by default (−max_lag..+max_lag).** A negative
+  lag means the driver *follows* the response. Don't restrict to lags ≥ 0
+  for exploratory scans: deseasonalizing gives every real peak negative side
+  lobes, and a lead-only scan can report one as a strong negative "leading"
+  effect (this produced the bogus wastewater Influenza A "lag 4, r = −0.45"
+  result). Use `min_lag=0` only when choosing a lag to *predict* with.
 - **Testing multiple drivers or multiple lags at once needs correction, not
   just the raw p-value.** `src/analysis/multiple_comparisons.py`'s
   `summarize_scan()` applies Benjamini-Hochberg FDR correction across a

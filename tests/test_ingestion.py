@@ -28,6 +28,16 @@ def test_epiweek_roundtrip_stays_within_one_week():
         assert diff <= 7, f"{d} roundtripped off by {diff} days (epiweek={ew})"
 
 
+def test_epiweek_timestamp_is_the_weeks_start_sunday():
+    """Weekly sources are stamped with their week's start Sunday (see
+    correlate.WEEKLY). 2026-10-28 (a Wednesday) is in the MMWR week that
+    runs Sun 2026-10-25 .. Sat 2026-10-31."""
+    ew = _date_to_epiweek(datetime.date(2026, 10, 28))
+    ts = _epiweek_to_timestamp(ew, "America/New_York")
+    assert ts.date() == datetime.date(2026, 10, 25)
+    assert ts.day_name() == "Sunday"
+
+
 def test_epiweek_dst_spring_forward():
     """epiweek containing spring-forward day must not crash."""
     ew = _date_to_epiweek(datetime.date(2026, 3, 8))  # spring-forward week
