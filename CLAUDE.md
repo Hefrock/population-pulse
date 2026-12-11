@@ -25,7 +25,7 @@ pip install -r requirements.txt              # deps
 python -m src.ingestion.make_samples          # regenerate synthetic sample data
 python -m src.ingestion.run --city boston     # full ingest (writes data/boston/*.parquet)
 streamlit run src/dashboard/app.py            # dashboard
-pytest tests/ -q                              # test suite (currently 152)
+pytest tests/ -q                              # test suite (currently 157)
 ```
 
 `run.py` accepts `--start`/`--end` (ISO dates); default is the trailing 365 days.
@@ -186,8 +186,8 @@ mean: `start_date` = first day of classes, `end_date` = last day of final exams
 `data/ma_dph_respiratory.csv` (Tier 1 of `hospital.py`, statewide weekly ED
 visits + admissions for "broad acute respiratory" diagnoses, 2019–present) is
 also hand-maintained — regenerate it from a freshly downloaded MA DPH
-"Respiratory Disease Reporting" workbook with `scripts/build_ma_dph_csv.py`
-(see README). It's checked in like the other curated CSVs, not gitignored.
+respiratory workbook with `scripts/build_ma_dph_csv.py` (either known
+layout; it merges into the existing CSV, see README). It's checked in like the other curated CSVs, not gitignored.
 
 Sample-tier fallbacks for live-API fetchers (weather, wastewater, hospital,
 mbta) share one helper, `sample_window.shift_sample_to_window()`, instead of
