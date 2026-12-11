@@ -150,9 +150,10 @@ Phase 1's promised rigor: `lagged_cross_correlation` now reports confidence
 intervals and p-values, `src/analysis/multiple_comparisons.py` corrects for
 testing many drivers/lags at once (and flags ambiguous lag picks), and
 `regression.py` supports walk-forward out-of-sample validation. The MA DPH
-weekly download stayed manual on purpose — see README's "Data sources" for
-why — but got provisional-tail handling instead so a partial latest week
-doesn't get mistaken for a real drop.
+weekly download got provisional-tail handling so a partial latest week
+doesn't get mistaken for a real drop, and is now refreshed by a weekly
+GitHub Actions job (`ma-dph-refresh.yml`) that opens a PR for review —
+see README's "Automated pipeline".
 
 What's still ahead:
 

@@ -1,0 +1,143 @@
+name: Weekly MA DPH Refresh
+
+# data/ma_dph_respiratory.csv (hospital_demand's Tier 1, see hospital.py) is
+# built from an Excel workbook MA DPH republishes weekly, usually on
+# Thursdays. Each release adds the week just ended and revises the previous
+# ~8 weeks upward as late records arrive (the provisional tail). This job
+# downloads the all-seasons workbook from its stable link every Friday,
+# rebuilds the CSV with scripts/build_ma_dph_csv.py (merge mode: newer file
+# wins, earlier seasons kept), runs the test suite, and opens -- or
+# refreshes -- a PR if anything changed. A human still reviews and merges.
+#
+# If anything fails (download, an unrecognised workbook layout, tests, or
+# PR creation), it opens a [blocked-human] issue instead of failing silently,
+# following the same pattern as academic-calendar-reminder.yml.
+
+on:
+  schedule:
+    # Fridays 15:00 UTC (10-11 AM Eastern): the day after MA DPH's usual
+    # Thursday release, with margin for a late publish.
+    - cron: '0 15 * * 5'
+  workflow_dispatch: {}
+
+env:
+  WORKBOOK_URL: https://www.mass.gov/doc/respiratory-illness-reporting-dashboard-data/download
+  BRANCH: automation/ma-dph-refresh
+  FAILURE_TITLE: "[blocked-human] Weekly MA DPH refresh failed"
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write        # push the refresh branch
+      pull-requests: write   # open the refresh PR
+      issues: write          # open a failure issue
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+
+      - run: pip install -r requirements.txt
+        name: Install dependencies
+
+      - name: Download workbook
+        run: |
+          curl -fsSL --retry 3 --retry-delay 10 \
+            -o "$RUNNER_TEMP/ma_dph.xlsx" "$WORKBOOK_URL"
+          ls -l "$RUNNER_TEMP/ma_dph.xlsx"
+
+      - name: Rebuild CSV
+        run: |
+          python scripts/build_ma_dph_csv.py "$RUNNER_TEMP/ma_dph.xlsx" \
+            | tee "$RUNNER_TEMP/build.log"
+
+      - name: Check for changes
+        id: diff
+        run: |
+          if git diff --quiet -- data/ma_dph_respiratory.csv; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "No change to data/ma_dph_respiratory.csv -- nothing to do."
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            git diff --stat -- data/ma_dph_respiratory.csv
+          fi
+
+      - name: Run tests
+        if: steps.diff.outputs.changed == 'true'
+        run: pytest tests/ -q
+
+      - name: Open or refresh PR
+        if: steps.diff.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          latest=$(tail -n +2 data/ma_dph_respiratory.csv | cut -d, -f1 | sort | tail -1)
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B "$BRANCH"
+          git add data/ma_dph_respiratory.csv
+          git commit -m "Refresh MA DPH respiratory data through week of $latest"
+          # The workbook carries every season, so the newest run always
+          # supersedes an unmerged earlier one: rebuild the branch from main.
+          git push --force origin "$BRANCH"
+
+          {
+            echo "Automated weekly refresh of \`data/ma_dph_respiratory.csv\` from MA DPH's"
+            echo "[all-seasons workbook]($WORKBOOK_URL), now through the week of **$latest**."
+            echo
+            echo "Changes usually include one or more new weeks plus upward revisions to the"
+            echo "previous ~8 (provisional) weeks. The full test suite passed in this run; note"
+            echo "that PRs opened by GitHub Actions don't trigger the separate test workflow."
+            echo
+            echo '```'
+            cat "$RUNNER_TEMP/build.log"
+            echo '```'
+            echo
+            echo "Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          } > "$RUNNER_TEMP/pr-body.md"
+
+          open_pr=$(gh pr list --head "$BRANCH" --state open --json number --jq '.[0].number // empty')
+          if [ -n "$open_pr" ]; then
+            gh pr edit "$open_pr" \
+              --title "Refresh MA DPH data through week of $latest" \
+              --body-file "$RUNNER_TEMP/pr-body.md"
+            echo "Updated PR #$open_pr"
+          else
+            gh pr create --base main --head "$BRANCH" \
+              --title "Refresh MA DPH data through week of $latest" \
+              --body-file "$RUNNER_TEMP/pr-body.md"
+          fi
+
+      - name: Open failure issue
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          existing=$(gh issue list --label "blocked-human" --state open \
+            --search "\"$FAILURE_TITLE\" in:title" --json number --jq 'length')
+          if [ "$existing" != "0" ]; then
+            echo "A failure issue is already open; not opening another."
+            exit 0
+          fi
+          cat > "$RUNNER_TEMP/issue.md" <<EOF
+          The weekly MA DPH refresh failed: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+
+          Nothing was changed -- \`data/ma_dph_respiratory.csv\` keeps its last good data. Check the run log for which step failed:
+
+          - **Download workbook**: the link ($WORKBOOK_URL) may have moved. Find the "Respiratory Illness Reporting Dashboard Data" download on https://www.mass.gov/info-details/viral-respiratory-illness-reporting and update \`WORKBOOK_URL\` in \`.github/workflows/ma-dph-refresh.yml\`.
+          - **Rebuild CSV**: MA DPH changed the workbook layout. The error lists the sheets it found; add the new layout to \`_LAYOUTS\` in \`scripts/build_ma_dph_csv.py\`.
+          - **Run tests**: the refreshed data broke a test; investigate before merging anything.
+          - **Open or refresh PR**: GitHub Actions may not be allowed to create pull requests. Enable *Settings -> Actions -> General -> Allow GitHub Actions to create and approve pull requests*, or open a PR from the \`$BRANCH\` branch by hand.
+
+          Close this issue once fixed; the next Friday run (or a manual *Run workflow*) will confirm.
+          EOF
+          gh issue create --title "$FAILURE_TITLE" --label "blocked-human" \
+            --body-file "$RUNNER_TEMP/issue.md"

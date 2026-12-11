@@ -187,7 +187,10 @@ mean: `start_date` = first day of classes, `end_date` = last day of final exams
 visits + admissions for "broad acute respiratory" diagnoses, 2019–present) is
 also hand-maintained — regenerate it from a freshly downloaded MA DPH
 respiratory workbook with `scripts/build_ma_dph_csv.py` (either known
-layout; it merges into the existing CSV, see README). It's checked in like the other curated CSVs, not gitignored.
+layout; it merges into the existing CSV, see README).
+`.github/workflows/ma-dph-refresh.yml` does this every Friday from the stable
+all-seasons download link and opens a PR; it opens a `[blocked-human]` issue
+if the link or layout breaks. It's checked in like the other curated CSVs, not gitignored.
 
 Sample-tier fallbacks for live-API fetchers (weather, wastewater, hospital,
 mbta) share one helper, `sample_window.shift_sample_to_window()`, instead of
