@@ -3,7 +3,9 @@ workbook into the ``timestamp,metric,value`` CSV that ``hospital.py``'s Tier 1
 (``CACHED_PATH``) reads.
 
 Source: https://www.mass.gov/info-details/viral-respiratory-illness-reporting
-(previously at .../weekly-flu-report). MA DPH has published two workbook
+(previously at .../weekly-flu-report). The all-seasons workbook has a stable
+download link: https://www.mass.gov/doc/respiratory-illness-reporting-dashboard-data/download
+MA DPH has published two workbook
 layouts, and both are accepted:
 
 - "Respiratory Disease Reporting": a "Visits by week" sheet covering all
