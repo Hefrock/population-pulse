@@ -25,7 +25,7 @@ pip install -r requirements.txt              # deps
 python -m src.ingestion.make_samples          # regenerate synthetic sample data
 python -m src.ingestion.run --city boston     # full ingest (writes data/boston/*.parquet)
 streamlit run src/dashboard/app.py            # dashboard
-pytest tests/ -q                              # test suite (currently 172)
+pytest tests/ -q                              # test suite (currently 187)
 ```
 
 `run.py` accepts `--start`/`--end` (ISO dates); default is the trailing 365 days.
@@ -50,6 +50,7 @@ src/dashboard/app.py       # Streamlit; reads Parquet, no API keys — uses corr
 src/ingestion/make_samples.py  # synthetic data with planted signals for offline/CI
 src/ingestion/events_archive.py  # folds daily events snapshots into events_archive.parquet
 src/ingestion/timeseries_archive.py  # merges each self-archiving signal's fetch into its parquet in place
+src/ingestion/completeness.py  # post-ingest data-completeness check (interior gaps per sub-series, staleness); SIGNAL_SPECS + cities/<city>.yaml `completeness:`
 src/ingestion/sample_window.py  # shift_sample_to_window() — shared helper that re-dates a bundled sample's timestamps into the requested window (weather/wastewater/hospital/mbta fallbacks)
 ```
 
@@ -199,6 +200,16 @@ them block unrelated work.
   and inflated its correlation. Likewise, a signal whose "nothing happening"
   state is meaningful (academic calendar out of session) must emit 0 rows,
   not omit them, or `align()` turns it into a missing week.
+- **Fail-soft fetchers need the completeness check behind them.** A fetcher
+  that skips an unavailable month/week is correct (one bad source mustn't
+  kill the run), but the hole is silent. `src/ingestion/completeness.py`
+  runs after every daily ingest and keeps a `[blocked-human]` issue open
+  while any signal has an interior gap or has gone stale. When you add a
+  self-archiving signal, add it to `completeness.SIGNAL_SPECS` (a test
+  enforces this, like `TIMESERIES_KEY_COLUMNS`) and give its source a
+  `max_staleness_days` in the city YAML. Only add a `known_gaps` entry, with a
+  reason, once you've confirmed the data genuinely doesn't exist upstream.
+  Bluebikes' "missing" months turned out to be renamed files.
 - **Recurring items that need a human to act (not a code fix) get a
   `[blocked-human]`-labeled GitHub issue, opened by a scheduled workflow that
   checks for an existing open one first** rather than relying on someone to

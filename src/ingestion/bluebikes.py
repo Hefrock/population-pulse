@@ -103,11 +103,8 @@ def fetch_trip_history(base_url: str, start: str, end: str, timezone: str) -> pd
     """
     frames: list[pd.DataFrame] = []
     for year_month in _month_range(start, end):
-        url = f"{base_url}/{year_month}-bluebikes-tripdata.zip"
         try:
-            resp = requests.get(url, timeout=DOWNLOAD_TIMEOUT)
-            resp.raise_for_status()
-            raw = _read_tabular(resp.content)
+            raw = _download_month(base_url, year_month)
         except Exception as exc:
             print(f"[bluebikes] {year_month} trip data unavailable ({exc}); skipping.")
             continue
@@ -139,6 +136,38 @@ def fetch_trip_history(base_url: str, start: str, end: str, timezone: str) -> pd
     print(f"[bluebikes] {len(out)} daily ride-count rows fetched "
           f"({out['timestamp'].dt.date.min()}..{out['timestamp'].dt.date.max()}).")
     return out
+
+
+# File names the operator has actually used for a month's trip data, tried in
+# order. Almost every month is "<YYYYMM>-bluebikes-tripdata.zip", but some are
+# uploaded differently -- 202511 as ".csv.zip" and 202609 as a bare ".csv" --
+# and trying only the first name silently dropped those whole months (each
+# returned 404 and was skipped). Add new spellings here if the completeness
+# check (src/ingestion/completeness.py) flags another missing month.
+TRIP_FILE_NAMES = (
+    "{ym}-bluebikes-tripdata.zip",
+    "{ym}-bluebikes-tripdata.csv.zip",
+    "{ym}-bluebikes-tripdata.csv",
+)
+
+
+def _download_month(base_url: str, year_month: str) -> pd.DataFrame:
+    """Fetch one month's trip data, trying each known file name in turn.
+
+    A 403/404 (S3's answers for a missing key) moves on to the next name;
+    any other failure (timeout, 5xx, bad archive) is raised straight away
+    rather than retrying a large download under every name.
+    """
+    tried = []
+    for pattern in TRIP_FILE_NAMES:
+        name = pattern.format(ym=year_month)
+        resp = requests.get(f"{base_url}/{name}", timeout=DOWNLOAD_TIMEOUT)
+        if resp.status_code in (403, 404):
+            tried.append(name)
+            continue
+        resp.raise_for_status()
+        return _read_tabular(resp.content)
+    raise FileNotFoundError(f"none of {tried} published")
 
 
 def _month_range(start: str, end: str) -> list[str]:

@@ -137,7 +137,9 @@ python -m src.ingestion.run --city boston
 
 GitHub Actions runs the full ingestion daily at 06:00 UTC (2 AM Eastern during daylight saving time, 1 AM otherwise). After each run, the fresh Parquet files are pushed to the `data` branch. The dashboard reads from there — no server-side secrets needed.
 
-To trigger a manual run: **Actions → Daily Ingestion → Run workflow**.
+To trigger a manual run: **Actions → Daily Ingestion → Run workflow**. The daily run only refetches the trailing 365 days; to backfill older history, set `start` (and optionally `end`) when running it by hand.
+
+After each fetch, the same job runs a **data-completeness check** (`python -m src.ingestion.completeness --city boston`). It looks for missing days or weeks *inside* every signal's history (per route, school, pathogen and metric) and for sources that have gone quiet for longer than their normal publication delay. The result goes in the run's job summary. While anything is flagged, the job keeps one `[blocked-human] Data completeness check found gaps` issue open with the current report and the backfill command, and closes it once everything is complete. Fetchers fail soft by design, so without this check a skipped month leaves a silent hole. Per-source delays, and gaps confirmed as genuinely missing upstream (each with a reason), are listed under `completeness:` in `cities/boston.yaml`.
 
 A separate weekly job, `.github/workflows/ma-dph-refresh.yml`, refreshes `data/ma_dph_respiratory.csv` every Friday (MA DPH usually publishes on Thursdays): it downloads the all-seasons workbook, rebuilds the CSV, runs the tests, and opens (or refreshes) a PR for a human to merge if anything changed. If any step fails — the link moved, the workbook layout changed, or Actions isn't allowed to open PRs — it opens a `[blocked-human]` issue saying what to fix instead. It can also be run on demand: **Actions → Weekly MA DPH Refresh → Run workflow**.
 
@@ -159,7 +161,7 @@ population-pulse/
 │   ├── analysis/        # timeline alignment, lagged correlation, count/surge
 │   │                    #   regression, multiple-comparisons correction
 │   └── dashboard/       # Streamlit app
-├── tests/               # pytest suite (172 tests)
+├── tests/               # pytest suite (187 tests)
 ├── docs/                # narrated walkthrough
 └── .github/workflows/   # daily ingestion, PR test gate, academic-calendar
                           #   annual refresh reminder
@@ -240,8 +242,9 @@ other driver's apparent significance:
    accounts for lag selection. `robust_scan()` applies Benjamini-Hochberg
    across drivers on top. The dashboard now leads with this test.
 2. **Missing weeks were spliced over.** `lagged_cross_correlation` dropped
-   missing weeks and then shifted by *position*. Bikeshare is missing all of
-   Nov 2025 and Sep 2026, so across those holes "lag 1" compared weeks a
+   missing weeks and then shifted by *position*. Bikeshare was missing all of
+   Nov 2025 and Sep 2026 (a fetcher bug, since fixed; see "Known
+   limitations"), so across those holes "lag 1" compared weeks a
    month or more apart, and the seasonal smoothing ran straight across them.
    That alone inflated bikeshare from r = −0.16 to −0.27. **Fix:**
    `correlate.prepare_pair()` keeps missing weeks as gaps on the regular
@@ -636,21 +639,28 @@ In the spirit of an honest status report, not just a feature list:
   deseasonalized look finds nothing (see "What we've found so far"), but
   with no full prior year in the overlap the result is preliminary. Overlap
   grows each time the MA DPH data is refreshed.
-- **Bikeshare is missing whole months, and partial weeks read low.** The
-  Bluebikes archive has no trips for Nov 2025 or Sep 2026, and the weeks either
-  side of each hole only partly overlap it. `align()` *sums* daily values into
-  weeks, so a partly covered week looks like a collapse in ridership. The
-  correlation code no longer splices across the holes (see "Correction 2"),
-  but those edge weeks are still undercounted. `align()` doesn't yet flag or
-  rescale weeks with incomplete daily coverage, and wastewater (sampled
-  1–4 times a week) has the same sum-vs-coverage issue in milder form.
+- **Bikeshare had two missing months; the fetcher is fixed, and the history
+  needs a one-time backfill.** Bluebikes uploaded Nov 2025 as `.csv.zip` and
+  Sep 2026 as a bare `.csv` instead of the usual `.zip`. The fetcher only tried
+  `.zip`, so it skipped both months as "unavailable", which is why the
+  completeness check now exists. `bluebikes.TRIP_FILE_NAMES` now tries all three
+  names, so the next daily run fills Sep 2026. Nov 2025 is older than the daily
+  run's 365-day window and needs a manual **Daily Ingestion** run with
+  `start: 2025-11-01`. A simulated backfill brings bikeshare to r = −0.20 at
+  lag +1 with robust p = 0.20, so the conclusion doesn't change. Separately,
+  `align()` *sums* daily values into weeks, so any week with missing days
+  still reads low. The completeness check flags those holes, but `align()`
+  doesn't rescale for them. Wastewater (sampled 1–4 times a week) is summed
+  too; summing vs. averaging makes no measurable difference to the result
+  (r = 0.67 either way).
 - **Academic-calendar history needs a backfill to pick up the summer-zero
   fix.** The fetcher now writes 0 for out-of-session days, but the daily run
   only refetches the trailing 365 days, so summer 2025 stays missing in
-  `academic_calendar.parquet` until a `workflow_dispatch` backfill with
-  `--start 2024-08-01` (cheap: it's computed from the CSV, no network). Until
-  then the analysis sees ~88 weeks instead of ~111. Filling them in doesn't
-  change the verdict (robust p ≈ 0.32).
+  `academic_calendar.parquet` until a manual **Daily Ingestion** run with
+  `start: 2024-08-01` (cheap: it's computed from the CSV, no network). Until
+  then the analysis sees ~88 weeks instead of ~111, and the completeness check
+  lists every missed winter and summer break. Filling them in doesn't change
+  the verdict (robust p ≈ 0.36).
 - **The robust test has a resolution floor.** With ~200 weeks of wastewater
   overlap there are only 149 distinct circular shifts, so no driver can score
   below p ≈ 0.007 (≈ 0.016 after correcting across 7 drivers). It also
@@ -675,13 +685,13 @@ In the spirit of an honest status report, not just a feature list:
 | Component | Status |
 |-----------|--------|
 | Ingestion pipeline | Working — transit, transit service level, weather, bikeshare, events, academic calendar, wastewater, hospital demand. All eight signals have a sample-data fallback. |
-| Daily GitHub Actions | Working — daily ingestion (`ingest.yml`), PR test gate (`test.yml`), annual academic-calendar refresh reminder (`academic-calendar-reminder.yml`), weekly MA DPH data refresh PR (`ma-dph-refresh.yml`) |
+| Daily GitHub Actions | Working — daily ingestion with a post-ingest data-completeness check (`ingest.yml`), PR test gate (`test.yml`), annual academic-calendar refresh reminder (`academic-calendar-reminder.yml`), weekly MA DPH data refresh PR (`ma-dph-refresh.yml`) |
 | Dashboard | Working — reads from data branch, no secrets needed; per-pathogen wastewater series, lagged regression panel, driver correlation matrix, walk-forward validation |
 | Cross-correlation analysis | Working — `src/analysis/correlate.py`, used by the dashboard |
 | Multiple-comparisons correction | Working — `src/analysis/multiple_comparisons.py` (Benjamini-Hochberg FDR correction + lag-selection ambiguity detection across the full driver × lag family), used by the dashboard |
 | Robust significance + persistence baseline | Working — `src/analysis/robust.py` (exact circular-shift permutation test + effective sample size, accounting for autocorrelation and lag selection) and `regression.compare_to_persistence` (drivers vs. last week's demand), used by the dashboard |
 | Count + surge regression | Working, in the dashboard — `src/analysis/regression.py` (Poisson/NB count models, surge-label logistic regression with AUC-ROC, walk-forward out-of-sample validation), tested against real data for all four sub-hypotheses |
-| Test suite | 172 tests, all passing |
+| Test suite | 187 tests, all passing |
 | Phase 2 event studies | Planned |
 | Second city | Architecture ready, untested |
 

@@ -171,3 +171,47 @@ hospital_demand:
   # Environmental hospitalizations (asthma, heat stress, COPD, CO, MI) directly
   # support the weather/seasonal sub-hypothesis.
   environmental_url: https://www.mass.gov/info-details/environmental-hospitalization-data
+
+# --- Data completeness check (src/ingestion/completeness.py) ----------------
+# Source-specific expectations for the post-ingest completeness check. Which
+# signals are daily/weekly and what they're split by is generic and lives in
+# completeness.SIGNAL_SPECS; how late each *Boston source* normally publishes
+# lives here.
+
+completeness:
+  signals:
+    transit:
+      max_staleness_days: 75        # MBTA gated entries publish with a 1-2 month lag
+      # Mattapan trolley: ~0.6% of ridership, routinely suspended/bus-shuttled,
+      # so its no-data days are expected and don't move the weekly composite.
+      ignore_subseries: [Mattapan Line]
+    transit_service_level:
+      max_staleness_days: 3         # live-vehicle snapshot taken by each daily run
+      gap_tolerance: 1              # a single skipped cron day is lost for good; don't nag
+    bikeshare:
+      max_staleness_days: 75        # monthly trip archive, ~1-2 month publication lag
+    weather:
+      max_staleness_days: 7
+    academic_calendar:
+      max_staleness_days: 7         # stops once the CSV runs out of listed terms
+    wastewater:
+      max_staleness_days: 21
+    hospital_demand:
+      max_staleness_days: 24        # weekly MA DPH workbook, refreshed by PR each Friday
+
+  # Gaps confirmed as genuine upstream (no data exists to backfill). A gap is
+  # only suppressed if it falls entirely inside one of these ranges.
+  known_gaps:
+    - signal: bikeshare
+      start: 2019-01-20
+      end: 2019-01-20
+      reason: System closed for a winter storm (Jan 19 11:59pm - Jan 21); zero rides.
+    - signal: bikeshare
+      start: 2022-01-30
+      end: 2022-01-30
+      reason: Jan 29-30 2022 blizzard; no trips that day in the trip archive.
+    - signal: wastewater
+      subseries: Influenza A
+      start: 2023-11-19
+      end: 2023-11-25
+      reason: Absent from WastewaterSCAN after the Jun 2026 full-history re-pull.
