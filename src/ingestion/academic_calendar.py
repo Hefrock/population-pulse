@@ -94,8 +94,17 @@ def fetch_population_index(
                 weight,
                 _term_weight(days, term["start_date"], term["end_date"], ramp_days, timezone),
             )
-        present = weight > 0
-        for ts, w in zip(days[present], weight[present]):
+        # Emit out-of-session days *within the span this school's calendar
+        # covers* as 0. Skipping them left whole summers missing rather than
+        # zero after align(), so they were dropped from the analysis instead
+        # of counting as "students gone" -- the very signal this driver
+        # measures. Outside the covered span (before the first listed term,
+        # after the last) the school's status is unknown, so still no row.
+        pad = pd.Timedelta(days=ramp_days)
+        first = pd.Timestamp(group["start_date"].min()).tz_localize(timezone) - pad
+        last = pd.Timestamp(group["end_date"].max()).tz_localize(timezone) + pad
+        covered = (days >= first) & (days <= last)
+        for ts, w in zip(days[covered], weight[covered]):
             rows.append({"timestamp": ts, "school": school, "value": enrollment * w})
 
     if not rows:

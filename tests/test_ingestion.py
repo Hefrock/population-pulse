@@ -899,3 +899,27 @@ def test_fetch_wastewater_wastewaterscan_unreachable_falls_through(monkeypatch):
         wastewaterscan={"plant_uid": "b50c6424"}, mwra={"data_url": "x"},
     )
     assert df.loc[df["pathogen"] == "SARS-CoV-2", "source"].iloc[0] == "mwra"
+
+
+def test_academic_calendar_summer_between_terms_is_zero_not_missing(tmp_path):
+    """Out-of-session weeks *between* listed terms are 0, so align() sees "students
+    gone" instead of a missing week the correlation would silently drop."""
+    from src.analysis.correlate import align
+    csv = tmp_path / "calendar.csv"
+    pd.DataFrame({
+        "school": ["A", "A"], "enrollment": [1000, 1000],
+        "term": ["spring", "fall"],
+        "start_date": ["2025-01-15", "2025-09-02"], "end_date": ["2025-05-10", "2025-12-15"],
+        "source": ["verified-2025-01", "verified-2025-01"],
+    }).to_csv(csv, index=False)
+
+    df = academic_calendar.fetch_population_index(
+        path=csv, start="2025-01-01", end="2025-12-31",
+        timezone="America/New_York", ramp_days=7,
+    )
+    summer = df[(df["timestamp"] >= "2025-06-15") & (df["timestamp"] <= "2025-08-15")]
+    assert not summer.empty and (summer["value"] == 0).all()
+    aligned = align({"academic_calendar": df})
+    assert aligned.loc["2025-07-01":"2025-07-31", "academic_calendar"].eq(0).all()
+    # before the first listed term (minus ramp) status is unknown: no rows
+    assert df["timestamp"].min() >= pd.Timestamp("2025-01-08", tz="America/New_York")

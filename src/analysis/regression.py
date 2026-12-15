@@ -413,8 +413,15 @@ def walk_forward_validate_logistic(
     surge_quantile: float = 0.75,
     n_splits: int = 5,
     min_train_weeks: int = 52,
+    rows: pd.Index | None = None,
 ) -> WalkForwardLogisticResult:
     """Expanding-window out-of-sample validation of ``fit_logistic_regression``.
+
+    ``rows``, if given, restricts the fitted/scored weeks to that index (the
+    surge residual is still computed over the whole ``response`` history, so
+    its causal seasonal mean has the full warm-up). Used by
+    ``compare_to_persistence`` to score several models on identical weeks.
+    ``in_sample_auc`` is always fitted on the full frame, ignoring ``rows``.
 
     Unlike ``walk_forward_validate_count``, this can't just reuse
     ``build_surge_labels`` per fold: the surge label depends on
@@ -443,6 +450,8 @@ def walk_forward_validate_logistic(
 
     residual = seasonal_residual(aligned[response], causal=True)
     design = build_lagged_design_matrix(aligned, response, driver_lags)
+    if rows is not None:
+        design = design.loc[design.index.intersection(rows)]
     splits = _expanding_window_splits(len(design), n_splits, min_train_weeks)
 
     fold_n_test, fold_n_surge_test, fold_auc = [], [], []
@@ -484,4 +493,71 @@ def walk_forward_validate_logistic(
         fold_auc=fold_auc,
         mean_out_of_sample_auc=float(np.mean(fold_auc)),
         in_sample_auc=full_result.auc,
+    )
+
+
+PERSISTENCE_COLUMN = "{response} (previous week)"
+
+
+@dataclass
+class PersistenceComparison:
+    """Walk-forward surge AUC of drivers vs. a "last week's demand" baseline.
+
+    All three models are scored on the same weeks (those where every driver
+    and the baseline are available), so their AUCs are directly comparable.
+    """
+
+    n_weeks: int
+    drivers: WalkForwardLogisticResult      # driver_lags alone
+    baseline: WalkForwardLogisticResult     # previous week's response alone
+    combined: WalkForwardLogisticResult     # baseline + driver_lags
+
+    @property
+    def drivers_beat_baseline(self) -> bool:
+        return self.drivers.mean_out_of_sample_auc > self.baseline.mean_out_of_sample_auc
+
+    @property
+    def drivers_add_to_baseline(self) -> bool:
+        return self.combined.mean_out_of_sample_auc > self.baseline.mean_out_of_sample_auc
+
+
+def compare_to_persistence(
+    aligned: pd.DataFrame,
+    response: str,
+    driver_lags: dict[str, int],
+    surge_quantile: float = 0.75,
+    n_splits: int = 5,
+    min_train_weeks: int = 52,
+) -> PersistenceComparison:
+    """Is a driver more useful than simply knowing last week's demand?
+
+    A driver can score a respectable walk-forward AUC just because surges
+    last several weeks: anything that tracks *this* week's demand will also
+    "predict" next week's surge label. The honest bar is persistence -- the
+    previous week's ``response`` value used as the only predictor. This
+    fits three walk-forward logistic models on identical weeks (drivers
+    alone, baseline alone, baseline + drivers) so it's clear whether the
+    drivers beat, or add anything to, that bar.
+
+    Like any walk-forward AUC here, fold AUCs with only a handful of surge
+    weeks in the test window are noisy; check ``fold_n_surge_test`` before
+    reading much into small differences.
+    """
+    if response not in aligned.columns:
+        raise ValueError(f"{response!r} not in aligned columns: {list(aligned.columns)}")
+    baseline_col = PERSISTENCE_COLUMN.format(response=response)
+    frame = aligned.copy()
+    frame[baseline_col] = frame[response].shift(1)
+
+    combined_lags = {baseline_col: 0, **driver_lags}
+    rows = build_lagged_design_matrix(frame, response, combined_lags).index
+    kwargs = dict(
+        surge_quantile=surge_quantile, n_splits=n_splits,
+        min_train_weeks=min_train_weeks, rows=rows,
+    )
+    return PersistenceComparison(
+        n_weeks=len(rows),
+        drivers=walk_forward_validate_logistic(frame, response, driver_lags, **kwargs),
+        baseline=walk_forward_validate_logistic(frame, response, {baseline_col: 0}, **kwargs),
+        combined=walk_forward_validate_logistic(frame, response, combined_lags, **kwargs),
     )

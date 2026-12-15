@@ -31,11 +31,13 @@ import streamlit as st
 
 from src.analysis.correlate import align, driver_correlation_matrix, lagged_cross_correlation, scan_drivers, seasonal_residual
 from src.analysis.multiple_comparisons import apply_correction, summarize_scan
+from src.analysis.robust import robust_lagged_correlation, robust_scan
 from src.analysis.regression import (
     driver_vif,
     fit_count_regression,
     fit_logistic_regression,
     walk_forward_validate_count,
+    compare_to_persistence,
     walk_forward_validate_logistic,
 )
 from src.ingestion.hospital import PROVISIONAL_WEEKS, provisional_cutoff
@@ -459,6 +461,38 @@ def _render_correlation_and_regression(
             "Treat this specific result as a candidate to re-test on new "
             "data, not a confirmed finding."
         )
+    if deseason:
+        try:
+            robust = robust_lagged_correlation(
+                aligned[driver], aligned["hospital_demand"], max_lag=8,
+            )
+            st.caption(
+                f"**Robust p = {robust.permutation_pvalue:.3f}** (circular-shift "
+                f"test against {robust.n_perm} shifted copies of {driver}, best "
+                f"of all 17 lags each — accounts for week-to-week "
+                f"autocorrelation *and* for picking the best lag; the smallest "
+                f"possible value here is {1 / (robust.n_perm + 1):.3f}). "
+                f"{robust.n} weeks of overlap carry roughly the information of "
+                f"{robust.n_eff:.0f} independent weeks. Strongest shifted copy: "
+                f"|r| = {robust.null_max:.2f}."
+            )
+            if best_lag_significant and robust.permutation_pvalue >= 0.05:
+                st.warning(
+                    "⚠️ **Not significant once autocorrelation is accounted for.** "
+                    "The p-values above treat every week as independent; neighbouring "
+                    "weeks are strongly alike, so they overstate the evidence. "
+                    f"Shifted copies of {driver} with no real alignment to demand "
+                    "reach a correlation this strong too often to rule out chance."
+                )
+            elif robust.permutation_pvalue < 0.05 and abs(robust.best_corr) - robust.null_max < 0.02:
+                st.warning(
+                    "⚠️ **Borderline:** this correlation only just beats the strongest "
+                    f"shifted copy (|r| {abs(robust.best_corr):.3f} vs. "
+                    f"{robust.null_max:.3f}). Treat it as fragile."
+                )
+        except ValueError as exc:
+            st.caption(f"Robust significance test unavailable: {exc}")
+
     if result.driver_follows:
         st.info(
             f"**{driver} moves after respiratory ED demand, not before it** — "
@@ -555,6 +589,34 @@ def _render_correlation_and_regression(
         except ValueError as exc:
             st.info(f"Walk-forward surge validation: {exc}")
 
+        st.markdown("**Is it better than just knowing last week's demand?**")
+        st.caption(
+            "Surges last several weeks, so anything that tracks *this* week's "
+            "demand also looks like it predicts next week's. The honest bar is "
+            "persistence: last week's respiratory ED count as the only "
+            "predictor. All three models below are scored on the same weeks."
+        )
+        try:
+            cmp = compare_to_persistence(
+                aligned, "hospital_demand", {driver: reg_lag}, surge_quantile=surge_quantile,
+            )
+            p1, p2, p3 = st.columns(3)
+            p1.metric(f"{driver} alone", f"{cmp.drivers.mean_out_of_sample_auc:.2f}")
+            p2.metric("Last week's demand alone", f"{cmp.baseline.mean_out_of_sample_auc:.2f}")
+            p3.metric("Both together", f"{cmp.combined.mean_out_of_sample_auc:.2f}")
+            st.caption(
+                f"Out-of-sample surge AUC on {cmp.n_weeks} shared weeks. Surge weeks "
+                "per test fold: " + ", ".join(str(k) for k in cmp.baseline.fold_n_surge_test)
+                + " — folds with only a few surges give noisy AUCs."
+            )
+            if not cmp.drivers_add_to_baseline:
+                st.info(
+                    f"Adding {driver} to last week's demand does not improve "
+                    "out-of-sample surge prediction here."
+                )
+        except ValueError as exc:
+            st.info(f"Persistence comparison: {exc}")
+
         try:
             wf_count = walk_forward_validate_count(
                 aligned, "hospital_demand", {driver: reg_lag}, family=count_family,
@@ -641,42 +703,60 @@ def _render_driver_correlation_matrix(aligned: pd.DataFrame) -> None:
         )
 
 
-def _render_wide_correction_summary(aligned: pd.DataFrame) -> None:
+def _render_wide_correction_summary(
+    aligned: pd.DataFrame, hd_cutoff: pd.Timestamp | None = None
+) -> None:
     drivers = [c for c in aligned.columns if c != "hospital_demand"]
     if "hospital_demand" not in aligned.columns or not drivers:
         return
+    if hd_cutoff is not None:
+        # Same provisional-tail exclusion as _render_correlation_and_regression.
+        aligned = aligned.copy()
+        aligned.loc[aligned.index > hd_cutoff, "hospital_demand"] = float("nan")
 
-    with st.expander("Every driver, corrected together (full-scan significance check)"):
+    with st.expander("Every driver, tested together (robust significance check)"):
         st.caption(
-            "The lag chart above corrects one driver's own 17 tested lags "
-            "against each other. This corrects *every* driver's *every* "
-            "tested lag together — the full family of everything scanned, "
-            "not just one driver's own sweep. This is the honest version of "
-            "\"is this the one driver that survived, or the one that "
-            "happened to survive the most looks?\" Deseasonalized, lags -8 to "
-            "+8 weeks (fixed, independent of the controls above); a negative "
-            "best lag means the driver follows demand rather than leading it."
+            "Tests every driver against respiratory ED demand at once, "
+            "deseasonalized, lags -8 to +8 weeks (fixed, independent of the "
+            "controls above; a negative best lag means the driver follows "
+            "demand). **Robust p** comes from a circular-shift test that "
+            "accounts for week-to-week autocorrelation and for picking each "
+            "driver's best lag, then Benjamini-Hochberg-corrected across "
+            "drivers. **Naive BH p** is the older per-lag test, which treats "
+            "every week as independent and so overstates significance — shown "
+            "for comparison only."
         )
 
-        results = scan_drivers(aligned, "hospital_demand", drivers, max_lag=8, deseasonalize=True)
-        skipped = [d for d in drivers if d not in results]
-        if not results:
+        robust_df = robust_scan(aligned, "hospital_demand", drivers, max_lag=8)
+        if robust_df.empty:
             st.info("Not enough overlapping data for any driver to run this scan.")
             return
+        results = scan_drivers(aligned, "hospital_demand", drivers, max_lag=8, deseasonalize=True)
+        naive_df, correction = summarize_scan(results, alpha=0.05)
+        naive_p = dict(zip(naive_df["driver"], naive_df["corrected_pvalue"]))
 
-        summary_df, correction = summarize_scan(results, alpha=0.05)
-        display_df = summary_df.assign(
-            correlation=summary_df["correlation"].round(3),
-            raw_pvalue=summary_df["raw_pvalue"].round(4),
-            corrected_pvalue=summary_df["corrected_pvalue"].round(4),
-        )
+        display_df = pd.DataFrame({
+            "Driver": robust_df["driver"],
+            "Best lag (weeks)": robust_df["best_lag"],
+            "Correlation": robust_df["correlation"].round(2),
+            "Weeks": robust_df["n"],
+            "≈ independent weeks": robust_df["n_eff"].round(0).astype(int),
+            "Robust p": robust_df["robust_pvalue"].map(lambda p: f"{p:.3f}"),
+            "Significant (robust)": robust_df["significant"],
+            "Naive BH p": robust_df["driver"].map(naive_p).map(
+                lambda p: f"{p:.1e}" if pd.notna(p) else "—"
+            ),
+        })
         st.dataframe(display_df, width="stretch", hide_index=True)
         st.caption(
-            f"{correction.n_significant_corrected} of {correction.n_tests} "
-            f"driver-lag tests survive Benjamini-Hochberg correction across "
-            f"the full scan (vs. {correction.n_significant_raw} that looked "
-            f"significant before it), across {len(results)} driver(s)."
+            f"{int(robust_df['significant'].sum())} of {len(robust_df)} driver(s) are "
+            f"significant on the robust test, vs. {int(naive_df['significant'].sum())} "
+            f"on the naive one ({correction.n_significant_corrected} of "
+            f"{correction.n_tests} naive driver-lag tests pass). With ~200 weeks the "
+            "robust p can't go below ~0.007, so a driver at that floor beat every "
+            "shifted copy of itself."
         )
+        skipped = [d for d in drivers if d not in set(robust_df["driver"])]
         if skipped:
             st.caption(f"Skipped (not enough overlapping data): {', '.join(skipped)}.")
 
@@ -791,7 +871,7 @@ def main() -> None:
     with tab_corr:
         _render_correlation_and_regression(aligned, hd_cutoff)
         _render_driver_correlation_matrix(aligned)
-        _render_wide_correction_summary(aligned)
+        _render_wide_correction_summary(aligned, hd_cutoff)
 
 
 if __name__ == "__main__":

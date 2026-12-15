@@ -110,6 +110,35 @@ def seasonal_residual(series: pd.Series, window: int | None = None, causal: bool
     return s - s.rolling(window, center=not causal, min_periods=1).mean()
 
 
+def prepare_pair(
+    driver: pd.Series, response: pd.Series, deseasonalize: bool = True, widest_lag: int = 0,
+) -> tuple[pd.Series, pd.Series]:
+    """Shared data prep for lagged correlation (and ``robust.py``'s tests).
+
+    Trims both series to the span where they overlap and, unlike a plain
+    ``dropna()``, keeps weeks *inside* that span where either side is
+    missing as NaN. Dropping them would silently splice the weeks either
+    side of a gap together, so a positional "lag 1" could really compare
+    weeks a month or a season apart, and the rolling seasonal mean would
+    smooth straight across the gap (this distorted ``bikeshare``, which is
+    missing whole months, and ``academic_calendar``, whose summers used to
+    be absent rather than zero). This assumes the index is a regular weekly
+    one -- which ``align()`` output always is.
+
+    Raises ``ValueError`` if fewer than ``widest_lag + 3`` weeks overlap.
+    """
+    df = pd.concat({"driver": driver, "response": response}, axis=1)
+    both = df.dropna()
+    if len(both) < widest_lag + 3:
+        raise ValueError("Not enough overlapping data points for this lag range.")
+    df = df.loc[both.index.min(): both.index.max()].astype(float)
+    d, r = df["driver"], df["response"]
+    if deseasonalize:
+        d = seasonal_residual(d)
+        r = seasonal_residual(r)
+    return d, r
+
+
 def driver_correlation_matrix(
     aligned: pd.DataFrame,
     drivers: list[str] | None = None,
@@ -235,27 +264,26 @@ def lagged_cross_correlation(
         min_lag = -max_lag
     if min_lag > max_lag:
         raise ValueError("min_lag must be <= max_lag.")
-    df = pd.concat({"driver": driver, "response": response}, axis=1).dropna()
-    if len(df) < max(abs(min_lag), abs(max_lag)) + 3:
-        raise ValueError("Not enough overlapping data points for this lag range.")
-
-    d = df["driver"].astype(float)
-    r = df["response"].astype(float)
-
-    if deseasonalize:
-        d = seasonal_residual(d)
-        r = seasonal_residual(r)
+    d, r = prepare_pair(driver, response, deseasonalize, max(abs(min_lag), abs(max_lag)))
+    dv, rv = d.to_numpy(), r.to_numpy()
 
     lags = list(range(min_lag, max_lag + 1))
-    n = len(d)
+    n = len(dv)
     corrs, pvalues, n_obs = [], [], []
     for lag in lags:
-        # Strip the index before correlating: pandas .corr() aligns by index,
-        # so two differently-shifted slices would intersect and compare the
-        # same timestamps rather than the intended positional shift. Using
-        # .values avoids this. Driver at t vs response at t + lag.
-        x = d.values[max(0, -lag): n - max(0, lag)]
-        y = r.values[max(0, lag): n - max(0, -lag)]
+        # Positional shift on a regular weekly index (prepare_pair keeps
+        # missing weeks as NaN rather than dropping them, so "lag 1" always
+        # means one calendar week even across a gap), then drop any pair
+        # where either side is missing. Driver at t vs response at t + lag.
+        x = dv[max(0, -lag): n - max(0, lag)]
+        y = rv[max(0, lag): n - max(0, -lag)]
+        keep = ~(np.isnan(x) | np.isnan(y))
+        x, y = x[keep], y[keep]
+        if len(x) < 3:
+            corrs.append(float("nan"))
+            pvalues.append(float("nan"))
+            n_obs.append(len(x))
+            continue
         with warnings.catch_warnings():
             # scipy warns (and returns NaN, NaN) on constant input rather than
             # raising — same degenerate case the old .corr()-based NaN handling
