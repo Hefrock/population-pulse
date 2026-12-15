@@ -241,3 +241,44 @@ def test_bikeshare_output_aligns():
     result = align({"bikeshare": df})
     assert "bikeshare" in result.columns
     assert result["bikeshare"].dropna().sum() == pytest.approx(1400.0)
+
+
+def test_fetch_trip_history_tries_alternate_file_names(monkeypatch):
+    """Bluebikes uploaded 202511 as .csv.zip and 202609 as a bare .csv; both
+    must be found, not skipped as missing months."""
+    csv_nov = "ride_id,started_at\n1,2025-11-03 08:00:00\n2,2025-11-03 09:00:00\n"
+    csv_sep = "ride_id,started_at\n1,2026-09-10 08:00:00\n"
+    csv_oct = "ride_id,started_at\n1,2026-10-01 08:00:00\n"
+    available = {
+        "202511-bluebikes-tripdata.csv.zip": _zip_csv("202511.csv", csv_nov),
+        "202609-bluebikes-tripdata.csv": csv_sep.encode(),
+        "202610-bluebikes-tripdata.zip": _zip_csv("202610.csv", csv_oct),
+    }
+    requested = []
+
+    def fake_get(url, timeout=None):
+        name = url.rsplit("/", 1)[1]
+        requested.append(name)
+        if name in available:
+            return _FakeResp(available[name])
+        return _FakeResp(b"<Error>NoSuchKey</Error>", status_code=404)
+
+    monkeypatch.setattr(bluebikes.requests, "get", fake_get)
+    nov = bluebikes.fetch_trip_history("https://x", "2025-11-01", "2025-11-30", "America/New_York")
+    assert nov["value"].tolist() == [2]
+    fall = bluebikes.fetch_trip_history("https://x", "2026-09-01", "2026-10-31", "America/New_York")
+    assert fall["timestamp"].dt.strftime("%Y-%m-%d").tolist() == ["2026-09-10", "2026-10-01"]
+    # standard name is still tried first, and a found month stops the search
+    assert requested.index("202610-bluebikes-tripdata.zip") == len(requested) - 1
+
+
+def test_fetch_trip_history_does_not_retry_other_names_on_server_error(monkeypatch):
+    calls = []
+
+    def fake_get(url, timeout=None):
+        calls.append(url)
+        return _FakeResp(b"", status_code=503)
+
+    monkeypatch.setattr(bluebikes.requests, "get", fake_get)
+    df = bluebikes.fetch_trip_history("https://x", "2026-01-01", "2026-01-31", "America/New_York")
+    assert df.empty and len(calls) == 1

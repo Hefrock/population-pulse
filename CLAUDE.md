@@ -25,7 +25,7 @@ pip install -r requirements.txt              # deps
 python -m src.ingestion.make_samples          # regenerate synthetic sample data
 python -m src.ingestion.run --city boston     # full ingest (writes data/boston/*.parquet)
 streamlit run src/dashboard/app.py            # dashboard
-pytest tests/ -q                              # test suite (currently 162)
+pytest tests/ -q                              # test suite (currently 187)
 ```
 
 `run.py` accepts `--start`/`--end` (ISO dates); default is the trailing 365 days.
@@ -45,10 +45,12 @@ src/ingestion/*.py         # one fetcher per source; returns a tidy DataFrame
 src/analysis/correlate.py  # WEEKLY bins, align(), seasonal_residual(), lagged_cross_correlation() (two-sided lags), driver_correlation_matrix(), scan_drivers()
 src/analysis/regression.py # multi-driver lagged Poisson/NB regression + surge-label logistic regression (AUC-ROC); driver_vif(); walk_forward_validate_count()/walk_forward_validate_logistic()
 src/analysis/multiple_comparisons.py  # Benjamini-Hochberg FDR correction + lag-selection ambiguity detection across a scan_drivers() family; summarize_scan()
-src/dashboard/app.py       # Streamlit; reads Parquet, no API keys — uses correlate + regression + multiple_comparisons
+src/analysis/robust.py     # autocorrelation-robust significance: exact circular-shift permutation test (max |r| over all lags) + Bartlett effective n; robust_scan()
+src/dashboard/app.py       # Streamlit; reads Parquet, no API keys — uses correlate + regression + multiple_comparisons + robust
 src/ingestion/make_samples.py  # synthetic data with planted signals for offline/CI
 src/ingestion/events_archive.py  # folds daily events snapshots into events_archive.parquet
 src/ingestion/timeseries_archive.py  # merges each self-archiving signal's fetch into its parquet in place
+src/ingestion/completeness.py  # post-ingest data-completeness check (interior gaps per sub-series, staleness); SIGNAL_SPECS + cities/<city>.yaml `completeness:`
 src/ingestion/sample_window.py  # shift_sample_to_window() — shared helper that re-dates a bundled sample's timestamps into the requested window (weather/wastewater/hospital/mbta fallbacks)
 ```
 
@@ -179,6 +181,35 @@ them block unrelated work.
   confidence interval overlaps the runner-up lag's — use it instead of
   reading `lagged_cross_correlation`'s raw p-value in isolation whenever more
   than one driver or more than one lag is being compared.
+- **Significance claims need the robust test, not just BH.** Per-lag
+  p-values from `lagged_cross_correlation` (and BH on top of them) treat
+  every week as independent; weekly epi series are heavily autocorrelated,
+  so those p-values are orders of magnitude too small and made every driver
+  look significant. Report `robust.robust_scan()`'s `robust_pvalue`
+  (circular-shift permutation, BH across drivers) as the headline number. Its
+  floor is `1 / (n_shifts + 1)` (~0.007 for ~200 weeks): never sample
+  more shifts than exist, and check `null_max` for knife-edge results.
+- **Compare any "predictive" driver against persistence.** Use
+  `regression.compare_to_persistence()` before claiming a driver predicts
+  surges: last week's demand alone scores ~0.89 out-of-sample AUC here, and
+  no driver has improved on it yet.
+- **Keep missing weeks as gaps; don't `dropna()` and then shift by
+  position.** `correlate.prepare_pair()` trims to the overlap but keeps
+  interior gaps as NaN on the regular weekly index, so a lag is always
+  calendar weeks. Dropping gaps spliced bikeshare's missing months together
+  and inflated its correlation. Likewise, a signal whose "nothing happening"
+  state is meaningful (academic calendar out of session) must emit 0 rows,
+  not omit them, or `align()` turns it into a missing week.
+- **Fail-soft fetchers need the completeness check behind them.** A fetcher
+  that skips an unavailable month/week is correct (one bad source mustn't
+  kill the run), but the hole is silent. `src/ingestion/completeness.py`
+  runs after every daily ingest and keeps a `[blocked-human]` issue open
+  while any signal has an interior gap or has gone stale. When you add a
+  self-archiving signal, add it to `completeness.SIGNAL_SPECS` (a test
+  enforces this, like `TIMESERIES_KEY_COLUMNS`) and give its source a
+  `max_staleness_days` in the city YAML. Only add a `known_gaps` entry, with a
+  reason, once you've confirmed the data genuinely doesn't exist upstream.
+  Bluebikes' "missing" months turned out to be renamed files.
 - **Recurring items that need a human to act (not a code fix) get a
   `[blocked-human]`-labeled GitHub issue, opened by a scheduled workflow that
   checks for an existing open one first** rather than relying on someone to
