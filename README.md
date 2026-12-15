@@ -85,7 +85,7 @@ These are analyzed separately because they'd confound each other in a single cor
 | Transit (fallback) | MBTA V3 API | Real-time snapshot | Free — `api-v3.mbta.com` |
 | Transit service level | MBTA V3 API live-vehicle counts, accumulated daily into its own signal (never merged into `transit` — see `mbta.py::fetch_transit_service_level`) | Real-time snapshot, building its own history since introduction | Free — `api-v3.mbta.com` |
 | Bikeshare | Bluebikes trip-history archive (S3) | Daily ride counts, 2018–present (~1-2 month publication lag) | None |
-| Bikeshare (fallback) | Bluebikes GBFS `station_status` | Real-time snapshot (bikes docked, accumulated daily) | None |
+| Bikeshare (fallback) | Bluebikes GBFS `station_status` | Real-time snapshot (bikes docked; never stored as history) | None |
 | Weather | Open-Meteo archive | Hourly historical | None |
 | Events | Ticketmaster Discovery API | Upcoming, rolling 365 days | Free — `developer.ticketmaster.com` |
 | Events (civic) | Boston.gov public calendar (Drupal JSON:API) | Upcoming, rolling 365 days | None |
@@ -137,7 +137,9 @@ python -m src.ingestion.run --city boston
 
 GitHub Actions runs the full ingestion daily at 06:00 UTC (2 AM Eastern during daylight saving time, 1 AM otherwise). After each run, the fresh Parquet files are pushed to the `data` branch. The dashboard reads from there — no server-side secrets needed.
 
-To trigger a manual run: **Actions → Daily Ingestion → Run workflow**. The daily run only refetches the trailing 365 days; to backfill older history, set `start` (and optionally `end`) when running it by hand.
+To trigger a manual run: **Actions → Daily Ingestion → Run workflow**. The daily run only refetches the trailing 365 days; to backfill older history, set `start` (and optionally `end`) when running it by hand. Leaving either blank uses the default (365 days before `end`; today).
+
+A run never stores fallback data as history. If a source fails and its fetcher falls back to a synthetic sample or a live "right now" snapshot, the existing archive for that signal is kept unchanged (the fallback is only written when there's no history at all). Each run records which signals fell back or failed in `data/boston/ingest_status.json`, and the completeness report lists them under "This run's fetch problems".
 
 After each fetch, the same job runs a **data-completeness check** (`python -m src.ingestion.completeness --city boston`). It looks for missing days or weeks *inside* every signal's history (per route, school, pathogen and metric) and for sources that have gone quiet for longer than their normal publication delay. The result goes in the run's job summary. While anything is flagged, the job keeps one `[blocked-human] Data completeness check found gaps` issue open with the current report and the backfill command, and closes it once everything is complete. Fetchers fail soft by design, so without this check a skipped month leaves a silent hole. Per-source delays, and gaps confirmed as genuinely missing upstream (each with a reason), are listed under `completeness:` in `cities/boston.yaml`.
 
@@ -161,7 +163,7 @@ population-pulse/
 │   ├── analysis/        # timeline alignment, lagged correlation, count/surge
 │   │                    #   regression, multiple-comparisons correction
 │   └── dashboard/       # Streamlit app
-├── tests/               # pytest suite (187 tests)
+├── tests/               # pytest suite (200 tests)
 ├── docs/                # narrated walkthrough
 └── .github/workflows/   # daily ingestion, PR test gate, academic-calendar
                           #   annual refresh reminder
@@ -563,9 +565,9 @@ In the spirit of an honest status report, not just a feature list:
   Bluebikes' public S3 trip-data archive, but monthly files are published with
   a ~1-2 month lag (e.g. as of early Dec 2026 the `data` branch's bikeshare
   history ends 2026-10-31). The GBFS `station_status` fallback only
-  reports bikes currently docked system-wide *right now* — a rough proxy for
-  that gap, accumulated daily like the MBTA live-snapshot fallback, but not
-  the same quantity as rides/day.
+  reports bikes currently docked system-wide *right now*, which is not the
+  same quantity as rides/day, so it is never stored in the history (Dec 2026:
+  it used to be, and one such row has been purged).
 - **Live-API fetchers are tested against mocked payloads, not real endpoints,
   in development.** The sandbox's network allowlist returns 403 for most data
   hosts (Ticketmaster, MBTA ArcGIS, mass.gov, Open-Meteo), so `pytest` covers
@@ -639,28 +641,32 @@ In the spirit of an honest status report, not just a feature list:
   deseasonalized look finds nothing (see "What we've found so far"), but
   with no full prior year in the overlap the result is preliminary. Overlap
   grows each time the MA DPH data is refreshed.
-- **Bikeshare had two missing months; the fetcher is fixed, and the history
-  needs a one-time backfill.** Bluebikes uploaded Nov 2025 as `.csv.zip` and
-  Sep 2026 as a bare `.csv` instead of the usual `.zip`. The fetcher only tried
-  `.zip`, so it skipped both months as "unavailable", which is why the
-  completeness check now exists. `bluebikes.TRIP_FILE_NAMES` now tries all three
-  names, so the next daily run fills Sep 2026. Nov 2025 is older than the daily
-  run's 365-day window and needs a manual **Daily Ingestion** run with
-  `start: 2025-11-01`. A simulated backfill brings bikeshare to r = −0.20 at
-  lag +1 with robust p = 0.20, so the conclusion doesn't change. Separately,
-  `align()` *sums* daily values into weeks, so any week with missing days
-  still reads low. The completeness check flags those holes, but `align()`
-  doesn't rescale for them. Wastewater (sampled 1–4 times a week) is summed
-  too; summing vs. averaging makes no measurable difference to the result
-  (r = 0.67 either way).
-- **Academic-calendar history needs a backfill to pick up the summer-zero
-  fix.** The fetcher now writes 0 for out-of-session days, but the daily run
-  only refetches the trailing 365 days, so summer 2025 stays missing in
-  `academic_calendar.parquet` until a manual **Daily Ingestion** run with
-  `start: 2024-08-01` (cheap: it's computed from the CSV, no network). Until
-  then the analysis sees ~88 weeks instead of ~111, and the completeness check
-  lists every missed winter and summer break. Filling them in doesn't change
-  the verdict (robust p ≈ 0.36).
+- **The stored history needs one backfill run (Dec 2026).** Four problems
+  are fixed in code but need a manual **Daily Ingestion** run with
+  `start: 2024-08-01` (leave `end` blank) to repair data already stored:
+  - *Bikeshare's two missing months.* Bluebikes uploaded Nov 2025 as
+    `.csv.zip` and Sep 2026 as a bare `.csv` instead of the usual `.zip`. The
+    fetcher only tried `.zip` and skipped both months as "unavailable", which
+    is why the completeness check now exists. `bluebikes.TRIP_FILE_NAMES` now
+    tries all three names. A simulated backfill brings bikeshare to r = −0.20
+    at lag +1 with robust p = 0.20, so the conclusion doesn't change.
+  - *Academic-calendar summer zeros.* The fetcher now writes 0 for
+    out-of-session days, but older history still has the breaks missing (~88
+    weeks instead of ~111). Filling them in doesn't change the verdict
+    (robust p ≈ 0.36).
+  - *Three days of synthetic weather.* On days Open-Meteo failed, the
+    synthetic sample used to be merged into the archive. 2025-11-02,
+    2025-11-11 and 2025-12-02 are still synthetic (24 identical hours each).
+    Fallbacks are no longer stored, and the backfill replaces those days.
+  - *Live-snapshot rows.* A failed backfill on 2026-12-15 (a blank `end`
+    input, now handled) stored 7 MBTA live-vehicle rows in `transit` and 1
+    GBFS row in `bikeshare`. The next run purges them automatically.
+
+  Separately, `align()` *sums* daily values into weeks, so any week with
+  missing days still reads low. The completeness check flags those holes, but
+  `align()` doesn't rescale for them. Wastewater (sampled 1–4 times a week) is
+  summed too; summing vs. averaging makes no measurable difference to the
+  result (r = 0.67 either way).
 - **The robust test has a resolution floor.** With ~200 weeks of wastewater
   overlap there are only 149 distinct circular shifts, so no driver can score
   below p ≈ 0.007 (≈ 0.016 after correcting across 7 drivers). It also
@@ -691,7 +697,7 @@ In the spirit of an honest status report, not just a feature list:
 | Multiple-comparisons correction | Working — `src/analysis/multiple_comparisons.py` (Benjamini-Hochberg FDR correction + lag-selection ambiguity detection across the full driver × lag family), used by the dashboard |
 | Robust significance + persistence baseline | Working — `src/analysis/robust.py` (exact circular-shift permutation test + effective sample size, accounting for autocorrelation and lag selection) and `regression.compare_to_persistence` (drivers vs. last week's demand), used by the dashboard |
 | Count + surge regression | Working, in the dashboard — `src/analysis/regression.py` (Poisson/NB count models, surge-label logistic regression with AUC-ROC, walk-forward out-of-sample validation), tested against real data for all four sub-hypotheses |
-| Test suite | 187 tests, all passing |
+| Test suite | 200 tests, all passing |
 | Phase 2 event studies | Planned |
 | Second city | Architecture ready, untested |
 

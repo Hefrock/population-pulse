@@ -17,6 +17,7 @@ from pathlib import Path
 import pandas as pd
 
 from src.ingestion import cdc_fluview
+from src.ingestion import tiers
 from src.ingestion.sample_window import shift_sample_to_window
 
 CACHED_PATH = Path("data/ma_dph_respiratory.csv")
@@ -72,7 +73,9 @@ def fetch_ma_dph_respiratory(
         )
     # shift_to_window only for the synthetic sample: an aged sample must still
     # cover a today-relative window. Real MA DPH data (Tier 1) is never shifted.
-    return _load_csv(SAMPLE_PATH, metrics, start, end, timezone, shift_to_window=True)
+    return tiers.mark(
+        _load_csv(SAMPLE_PATH, metrics, start, end, timezone, shift_to_window=True), tiers.SAMPLE,
+    )
 
 
 def _load_csv(

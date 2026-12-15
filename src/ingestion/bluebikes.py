@@ -39,6 +39,8 @@ from pathlib import Path
 import pandas as pd
 import requests
 
+from src.ingestion import tiers
+
 SAMPLE_PATH = Path("data/samples/bluebikes_sample.csv")
 REQUEST_TIMEOUT = 30
 DOWNLOAD_TIMEOUT = 240  # monthly trip-data zips can be tens of MB
@@ -82,13 +84,14 @@ def fetch_bikeshare(
         try:
             df = fetch_station_status(base_url=gbfs.get("base_url"), timezone=timezone)
             if not df.empty:
-                return df
+                # Bikes docked right now (a stock), not daily trips (a flow).
+                return tiers.mark(df, tiers.SNAPSHOT)
             print("[bluebikes] GBFS station-status snapshot returned no rows; falling back.")
         except Exception as exc:  # noqa: BLE001
             print(f"[bluebikes] GBFS station-status snapshot failed ({exc}); falling back.")
 
     print("[bluebikes] Using sample data.")
-    return _load_sample(start, end, timezone)
+    return tiers.mark(_load_sample(start, end, timezone), tiers.SAMPLE)
 
 
 # --- Historical trip data ----------------------------------------------------
