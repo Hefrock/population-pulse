@@ -36,6 +36,7 @@ from pathlib import Path
 import pandas as pd
 import requests
 
+from src.ingestion import tiers
 from src.ingestion.sample_window import shift_sample_to_window
 
 SAMPLE_PATH = Path("data/samples/mbta_ridership_sample.csv")
@@ -84,13 +85,15 @@ def fetch_ridership(
         try:
             snapshot = fetch_live_vehicle_counts(base_url, routes)
             if not snapshot.empty:
-                return snapshot
+                # Vehicles in service (a stock), not gated entries (a flow):
+                # usable as a same-day stand-in, never as ridership history.
+                return tiers.mark(snapshot, tiers.SNAPSHOT)
         except Exception as exc:  # noqa: BLE001
             print(f"[mbta] Live vehicle snapshot failed ({exc}); falling back to sample.")
 
     # 3. Sample.
     print("[mbta] Using sample data.")
-    return _load_sample(start, end, timezone)
+    return tiers.mark(_load_sample(start, end, timezone), tiers.SAMPLE)
 
 
 # --- Historical gated station entries ---------------------------------------
@@ -404,7 +407,7 @@ def fetch_transit_service_level(
         print("[mbta] Live vehicle snapshot returned no rows; falling back to sample.")
     except Exception as exc:  # noqa: BLE001 - fall back, don't kill the run
         print(f"[mbta] Live vehicle snapshot failed ({exc}); falling back to sample.")
-    return _load_service_level_sample(start, end, timezone)
+    return tiers.mark(_load_service_level_sample(start, end, timezone), tiers.SAMPLE)
 
 
 def _load_service_level_sample(start: str, end: str, timezone: str) -> pd.DataFrame:

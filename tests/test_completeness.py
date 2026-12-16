@@ -150,3 +150,39 @@ def test_boston_config_known_gaps_have_reasons():
     for gap in comp["known_gaps"]:
         assert gap["signal"] in SIGNAL_SPECS and gap.get("reason")
         assert pd.Timestamp(gap["start"]) <= pd.Timestamp(gap["end"])
+
+
+def test_off_grid_rows_flagged_in_midnight_stamped_series():
+    df = _daily("2026-12-01", "2026-12-14", route="Red Line")
+    snap = pd.DataFrame({"timestamp": [pd.Timestamp("2026-12-15 14:51:50", tz=TZ)],
+                         "route": ["Red"], "value": [21.0]})
+    findings = check_signal("transit", pd.concat([df, snap]), AS_OF, TZ)
+    assert [f.kind for f in findings] == ["off_grid"] and findings[0].missing == 1
+    # hourly weather is not midnight-stamped: no false positive
+    hourly = pd.DataFrame({"timestamp": pd.date_range("2026-12-01", "2026-12-14 23:00", freq="h", tz=TZ),
+                           "value": 1.0})
+    assert check_signal("weather", hourly, AS_OF, TZ) == []
+
+
+def test_drop_off_grid_rows_only_touches_midnight_stamped_signals():
+    df = pd.DataFrame({"timestamp": [pd.Timestamp("2026-12-14", tz=TZ),
+                                     pd.Timestamp("2026-12-15 14:51", tz=TZ)], "value": [1, 2]})
+    cleaned, n = completeness.drop_off_grid_rows("bikeshare", df, TZ)
+    assert n == 1 and cleaned["value"].tolist() == [1]
+    same, n = completeness.drop_off_grid_rows("transit_service_level", df, TZ)
+    assert n == 0 and len(same) == 2
+
+
+def test_run_status_fallbacks_are_warnings_not_findings(tmp_path):
+    _daily("2026-01-01", "2026-12-14").to_parquet(tmp_path / "weather.parquet")
+    (tmp_path / completeness.STATUS_FILE).write_text(json.dumps({"signals": {
+        "weather": {"status": "fallback", "tier": "sample"},
+        "academic_calendar": {"status": "failed", "error": "boom"},
+        "transit": {"status": "ok"},
+    }}))
+    report = check_city(tmp_path, {"city": {"slug": "x", "timezone": TZ}}, AS_OF, signals=["weather"])
+    assert report.ok
+    assert [(w.signal, w.kind) for w in report.warnings] == [
+        ("weather", "fallback"), ("academic_calendar", "fetch_failed")]
+    md = to_markdown(report)
+    assert "fetch problems" in md and "fell back to sample" in md

@@ -21,6 +21,7 @@ from pathlib import Path
 import pandas as pd
 import requests
 
+from src.ingestion import tiers
 from src.ingestion.sample_window import shift_sample_to_window
 
 ARCHIVE_URL = "https://archive-api.open-meteo.com/v1/archive"
@@ -64,7 +65,7 @@ def fetch_open_meteo(
             f"({exc}); falling back to SYNTHETIC sample data.\n"
             "   Correlations computed with this data are not meaningful.\n"
         )
-        return _load_sample(variables, start, end, timezone)
+        return tiers.mark(_load_sample(variables, start, end, timezone), tiers.SAMPLE)
 
     if not hourly:
         return pd.DataFrame(columns=["timestamp", *variables])

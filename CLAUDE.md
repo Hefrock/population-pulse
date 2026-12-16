@@ -25,10 +25,12 @@ pip install -r requirements.txt              # deps
 python -m src.ingestion.make_samples          # regenerate synthetic sample data
 python -m src.ingestion.run --city boston     # full ingest (writes data/boston/*.parquet)
 streamlit run src/dashboard/app.py            # dashboard
-pytest tests/ -q                              # test suite (currently 187)
+pytest tests/ -q                              # test suite (currently 200)
 ```
 
 `run.py` accepts `--start`/`--end` (ISO dates); default is the trailing 365 days.
+A blank value counts as omitted (`run.resolve_window`), so `--end ""` from an
+empty workflow input means "today", not an invalid date.
 
 ## Architecture (and the one rule)
 
@@ -80,9 +82,10 @@ accumulated file, deduped on a per-signal key — `timestamp`[, `route`/`school`
 instead of overwriting it — see `src/ingestion/timeseries_archive.py` and
 `run.py`'s `TIMESERIES_KEY_COLUMNS`. This removes the ~1-year rolling cap and
 is the prerequisite for a real historical backfill (MBTA gated entries to
-2014, Open-Meteo archive decades further). `bikeshare`'s GBFS fallback in
-particular has *no* history of its own (a "right now" snapshot, like MBTA's
-live-vehicle fallback), so this accumulation is how it builds one over time.
+2014, Open-Meteo archive decades further). Only *real* history is
+accumulated: a fetch that fell back to a synthetic sample or a live "right
+now" snapshot (MBTA live vehicles, Bluebikes GBFS) is never merged into an
+existing archive — see "Fallback tiers are never stored" below.
 **Every signal whose fetcher already returns real historical data belongs in
 `TIMESERIES_KEY_COLUMNS`** — `events` is the one legitimate exception (an
 *upcoming-events* snapshot with its own `events_archive.parquet` mechanism
@@ -200,6 +203,17 @@ them block unrelated work.
   and inflated its correlation. Likewise, a signal whose "nothing happening"
   state is meaningful (academic calendar out of session) must emit 0 rows,
   not omit them, or `align()` turns it into a missing week.
+- **Fallback tiers are never stored.** A fetcher that falls back to a
+  synthetic sample or a live snapshot marks its frame with
+  `tiers.mark(df, tiers.SAMPLE)` (or `tiers.SNAPSHOT`) (`src/ingestion/tiers.py`).
+  `run.py` then keeps the existing archive unchanged instead of merging it
+  (the fallback is written only when no history exists yet, so the dashboard
+  still has something). Before this, three days of synthetic weather and a
+  handful of live-snapshot rows were silently stored as real data. Mark any
+  new fallback tier the same way. `run.py` also purges rows not stamped at
+  local midnight from daily signals (`completeness.drop_off_grid_rows`, for
+  specs with `midnight_stamped`), and writes `ingest_status.json` so the
+  completeness report lists every fallback and failed fetch from the run.
 - **Fail-soft fetchers need the completeness check behind them.** A fetcher
   that skips an unavailable month/week is correct (one bad source mustn't
   kill the run), but the hole is silent. `src/ingestion/completeness.py`

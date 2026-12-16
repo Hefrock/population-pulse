@@ -18,12 +18,23 @@ signal slowly accumulates real date overlap with historical hospital_demand.
 fetch into their existing parquet file in place (see
 ``src/ingestion/timeseries_archive.py``) instead of overwriting it, so a wide
 one-time backfill plus the daily rolling fetch accumulate permanently rather
-than being capped at the rolling window. This is also how ``bikeshare``'s
-GBFS fallback and ``transit_service_level`` (both a single "right now"
-snapshot) build up a history over time, and how ``wastewater`` absorbs
+than being capped at the rolling window. This is also how
+``transit_service_level`` (a single "right now" snapshot as its *primary*
+source) builds up a history over time, and how ``wastewater`` absorbs
 upstream revisions to already-fetched dates instead of getting stuck with a
 stale value forever (the merge's "newer fetch wins" tie-break applies here on
 purpose).
+
+**Fallback tiers are never merged into existing history.** A fetcher that
+falls back to synthetic sample data, or to a stand-in that measures something
+different (MBTA live vehicles for ridership, Bluebikes bikes docked for trips),
+marks its frame via ``src/ingestion/tiers.py``. For such a frame this keeps the
+existing archive unchanged and only writes the fallback when there is no
+history yet (offline/CI runs). Before this, synthetic weather overwrote three
+real days, and vehicle and dock counts landed in the ridership series. Rows of
+daily-stamped signals that aren't at local midnight (leftover snapshot rows)
+are purged on every run, and each run records which signals fell back or
+failed in ``data/<city>/ingest_status.json`` for the completeness check.
 
 ``transit_service_level`` is a *separate* signal from ``transit``, not a
 fallback folded into it: it measures vehicles currently in service (a stock),
@@ -38,13 +49,14 @@ publication lag (MBTA's documented cadence) that no amount of retrying fixes.
 from __future__ import annotations
 
 import argparse
+import json
 import os
 from datetime import date, timedelta
 from pathlib import Path
 
 from dotenv import load_dotenv
 
-from src.ingestion import events_archive, timeseries_archive
+from src.ingestion import completeness, events_archive, tiers, timeseries_archive
 from src.providers import load_provider
 
 load_dotenv()
@@ -104,17 +116,29 @@ def _check_archiving_coverage(signal_names) -> None:
         )
 
 
-def _default_range() -> tuple[str, str]:
-    """Default to the trailing 365 days."""
-    end = date.today()
-    start = end - timedelta(days=365)
-    return start.isoformat(), end.isoformat()
+def resolve_window(start: str | None, end: str | None) -> tuple[str, str]:
+    """Fill a missing or blank ``start``/``end`` with the default window.
+
+    A blank value is what a workflow_dispatch run passes when a field is left
+    empty. Passed straight through, it became an invalid date for every
+    fetcher: on 2026-12-15 that made the bikeshare and transit history fetches
+    fail and fall back, and the academic calendar crash. ``start`` defaults to
+    365 days before ``end``; ``end`` defaults to today.
+    """
+    start = (start or "").strip() or None
+    end = (end or "").strip() or None
+    end = end or date.today().isoformat()
+    if start is None:
+        start = (date.fromisoformat(end) - timedelta(days=365)).isoformat()
+    return start, end
 
 
-def run(city: str, start: str, end: str) -> None:
+def run(city: str, start: str | None, end: str | None) -> dict:
+    start, end = resolve_window(start, end)
     provider = load_provider(city)
     out_dir = Path("data") / city
     out_dir.mkdir(parents=True, exist_ok=True)
+    status: dict[str, dict] = {}
 
     signals = {
         "transit": provider.fetch_transit,
@@ -132,12 +156,25 @@ def run(city: str, start: str, end: str) -> None:
     for name, fetch in signals.items():
         try:
             df = fetch(start, end)
+            tier = tiers.tier_of(df)
+            status[name] = {"status": "fallback", "tier": tier} if tier else {"status": "ok"}
             path = out_dir / f"{name}.parquet"
 
             if name in TIMESERIES_KEY_COLUMNS:
                 archive_url = f"{DATA_BRANCH_BASE}/data/{city}/{name}.parquet"
                 existing = timeseries_archive.load_existing(path, archive_url, list(df.columns))
-                df = timeseries_archive.merge(existing, df, TIMESERIES_KEY_COLUMNS[name])
+                if tier and not existing.empty:
+                    print(
+                        f"  {name:16s} fell back to {tier} data -- keeping the existing "
+                        "archive unchanged (fallback data is never merged into history)."
+                    )
+                    df = existing
+                else:
+                    df = timeseries_archive.merge(existing, df, TIMESERIES_KEY_COLUMNS[name])
+                df, dropped = completeness.drop_off_grid_rows(name, df, provider.timezone)
+                if dropped:
+                    print(f"  {name:16s} dropped {dropped} off-grid row(s) (not stamped at local midnight).")
+                    status[name]["dropped_off_grid_rows"] = dropped
 
             df.to_parquet(path, index=False)
             print(f"  {name:16s} {len(df):6d} rows -> {path}")
@@ -151,14 +188,19 @@ def run(city: str, start: str, end: str) -> None:
                 print(f"  {'events_archive':16s} {len(archive):6d} rows -> {archive_path}")
         except Exception as exc:  # noqa: BLE001 - we want one bad source to not kill the run
             print(f"  {name:16s} FAILED: {exc}")
+            status[name] = {"status": "failed", "error": str(exc)[:300]}
+
+    (out_dir / completeness.STATUS_FILE).write_text(
+        json.dumps({"start": start, "end": end, "signals": status}, indent=2), encoding="utf-8"
+    )
+    return status
 
 
 def main() -> None:
-    default_start, default_end = _default_range()
     parser = argparse.ArgumentParser(description="Ingest population-pulse signals.")
     parser.add_argument("--city", default="boston", help="City slug (default: boston)")
-    parser.add_argument("--start", default=default_start, help="ISO start date")
-    parser.add_argument("--end", default=default_end, help="ISO end date")
+    parser.add_argument("--start", default=None, help="ISO start date (default: 365 days before --end)")
+    parser.add_argument("--end", default=None, help="ISO end date (default: today)")
     args = parser.parse_args()
     run(args.city, args.start, args.end)
 

@@ -17,6 +17,11 @@ This module checks what's actually on disk after an ingest run:
 - **stale**: the latest data point is older than that source's normal
   publication delay.
 - **empty** / **missing_file**: nothing there at all.
+- **off_grid**: rows of a midnight-stamped daily signal at some other time,
+  i.e. leftover snapshot rows from a fallback tier.
+
+It also reports, as warnings, any signal that fell back or failed on this
+run (from ``run.py``'s ``ingest_status.json``).
 
 Which signals are daily vs. weekly and what they're split by is generic (it
 lives in ``SIGNAL_SPECS`` here). How stale each *source* is allowed to get,
@@ -44,15 +49,22 @@ import yaml
 
 # Generic, city-independent shape of each self-archiving signal.
 # ``subseries``: column whose groups must each be complete on their own.
+# ``midnight_stamped``: every real row is a whole day stamped at local
+# midnight, so a row at any other time is a leftover snapshot from a fallback
+# tier (e.g. MBTA live vehicles at 14:51 in the ridership series) -- see
+# ``drop_off_grid_rows``.
 SIGNAL_SPECS: dict[str, dict] = {
-    "transit": {"cadence": "daily", "subseries": "route"},
+    "transit": {"cadence": "daily", "subseries": "route", "midnight_stamped": True},
     "transit_service_level": {"cadence": "daily", "subseries": None},
-    "bikeshare": {"cadence": "daily", "subseries": None},
+    "bikeshare": {"cadence": "daily", "subseries": None, "midnight_stamped": True},
     "weather": {"cadence": "daily", "subseries": None},
-    "academic_calendar": {"cadence": "daily", "subseries": "school"},
+    "academic_calendar": {"cadence": "daily", "subseries": "school", "midnight_stamped": True},
     "wastewater": {"cadence": "weekly", "subseries": "pathogen"},
     "hospital_demand": {"cadence": "weekly", "subseries": "metric"},
 }
+
+# Written by run.py after each ingest: which signals fell back or failed.
+STATUS_FILE = "ingest_status.json"
 
 STEP = {"daily": pd.Timedelta(days=1), "weekly": pd.Timedelta(weeks=1)}
 
@@ -60,7 +72,7 @@ STEP = {"daily": pd.Timedelta(days=1), "weekly": pd.Timedelta(weeks=1)}
 @dataclass
 class Finding:
     signal: str
-    kind: str                     # "gap" | "stale" | "empty" | "missing_file"
+    kind: str  # "gap" | "stale" | "empty" | "missing_file" | "off_grid" | "fallback" | "fetch_failed"
     subseries: str | None = None
     start: str | None = None      # first missing day/week (gap), or last data date (stale)
     end: str | None = None        # last missing day/week (gap)
@@ -74,10 +86,38 @@ class Report:
     as_of: str
     checked: list[str] = field(default_factory=list)
     findings: list[Finding] = field(default_factory=list)
+    # This run's fallbacks/failures (from run.py's status file). Shown in the
+    # report but they don't by themselves keep the issue open: a source that
+    # is down for a day is harmless now that fallbacks never reach history,
+    # and one that stays down shows up as "stale" soon enough.
+    warnings: list[Finding] = field(default_factory=list)
 
     @property
     def ok(self) -> bool:
         return not self.findings
+
+
+def off_grid_mask(df: pd.DataFrame, timezone: str | None) -> pd.Series:
+    """Rows whose timestamp isn't exactly local midnight."""
+    t = pd.to_datetime(df["timestamp"])
+    if t.dt.tz is not None and timezone:
+        t = t.dt.tz_convert(timezone)
+    return (t.dt.hour != 0) | (t.dt.minute != 0) | (t.dt.second != 0) | (t.dt.microsecond != 0)
+
+
+def drop_off_grid_rows(signal: str, df: pd.DataFrame, timezone: str | None) -> tuple[pd.DataFrame, int]:
+    """For midnight-stamped signals, drop rows that aren't at local midnight.
+
+    Returns the cleaned frame and how many rows were dropped. Other signals
+    (hourly weather, snapshot transit_service_level, weekly series) are
+    returned unchanged.
+    """
+    spec = SIGNAL_SPECS.get(signal, {})
+    if not spec.get("midnight_stamped") or df.empty or "timestamp" not in df.columns:
+        return df, 0
+    mask = off_grid_mask(df, timezone)
+    n = int(mask.sum())
+    return (df.loc[~mask].reset_index(drop=True) if n else df), n
 
 
 def _periods(ts: pd.Series, cadence: str, timezone: str | None) -> pd.DatetimeIndex:
@@ -143,6 +183,16 @@ def check_signal(
     if df is None or df.empty or "timestamp" not in df.columns:
         return [Finding(signal, "empty", detail="no rows")]
 
+    findings: list[Finding] = []
+    if spec.get("midnight_stamped"):
+        off = df.loc[off_grid_mask(df, timezone), "timestamp"]
+        if len(off):
+            findings.append(Finding(
+                signal, "off_grid", start=str(pd.to_datetime(off).min()), missing=len(off),
+                detail=f"{len(off)} row(s) not stamped at local midnight "
+                       "(fallback snapshot rows in a daily series)",
+            ))
+
     sub_col = spec.get("subseries")
     groups = (
         df.groupby(sub_col)["timestamp"]
@@ -150,7 +200,6 @@ def check_signal(
         else [(None, df["timestamp"])]
     )
     ignored = set(city_cfg.get("ignore_subseries", []) or [])
-    findings: list[Finding] = []
     fmt = "%Y-%m-%d"
     for sub, ts in groups:
         if sub in ignored:
@@ -191,6 +240,7 @@ def check_city(
     per_signal = comp.get("signals", {}) or {}
     known = comp.get("known_gaps", []) or []
     report = Report(city=config.get("city", {}).get("slug", "?"), as_of=as_of.strftime("%Y-%m-%d"))
+    report.warnings = _status_warnings(Path(data_dir) / STATUS_FILE)
     for signal in signals or list(SIGNAL_SPECS):
         path = Path(data_dir) / f"{signal}.parquet"
         report.checked.append(signal)
@@ -205,11 +255,43 @@ def check_city(
     return report
 
 
+def _status_warnings(path: Path) -> list[Finding]:
+    """This run's fallbacks and failures, from run.py's status file (if any)."""
+    if not path.exists():
+        return []
+    try:
+        signals = json.loads(path.read_text(encoding="utf-8")).get("signals", {})
+    except (OSError, ValueError):
+        return [Finding("ingest", "fetch_failed", detail=f"unreadable {path.name}")]
+    out = []
+    for name, st in signals.items():
+        if st.get("status") == "fallback":
+            out.append(Finding(name, "fallback", detail=(
+                f"real source unavailable; fell back to {st.get('tier')} data "
+                "(not merged into history)"
+            )))
+        elif st.get("status") == "failed":
+            out.append(Finding(name, "fetch_failed", detail=st.get("error", "")))
+    return out
+
+
+def _warnings_markdown(report: Report) -> list[str]:
+    if not report.warnings:
+        return []
+    lines = ["", "### This run's fetch problems", "",
+             "History was left unchanged for these; a one-off is harmless, a repeat "
+             "eventually shows up above as stale.", "",
+             "| Signal | Problem | Detail |", "|---|---|---|"]
+    for w in report.warnings:
+        lines.append(f"| `{w.signal}` | {w.kind} | {w.detail} |")
+    return lines
+
+
 def to_markdown(report: Report) -> str:
     lines = [f"## Data completeness — {report.city} (as of {report.as_of})", ""]
     if report.ok:
         lines.append(f"All {len(report.checked)} signals complete: no interior gaps, nothing stale.")
-        return "\n".join(lines) + "\n"
+        return "\n".join(lines + _warnings_markdown(report)) + "\n"
     lines += [
         f"**{len(report.findings)} issue(s)** across "
         f"{len({f.signal for f in report.findings})} of {len(report.checked)} signals.",
@@ -240,6 +322,13 @@ def to_markdown(report: Report) -> str:
         )
     if any(f.kind in ("empty", "missing_file") for f in report.findings):
         lines.append("- **Empty / missing file:** every fetch tier failed; check the ingest logs.")
+    if any(f.kind == "off_grid" for f in report.findings):
+        lines.append(
+            "- **Off-grid rows:** fallback snapshot rows got into a daily series. "
+            "`run.py` drops them on its next run; if they keep appearing, a "
+            "fallback tier isn't marked with `tiers.mark()`."
+        )
+    lines += _warnings_markdown(report)
     lines += ["", "_Generated by `python -m src.ingestion.completeness`._"]
     return "\n".join(lines) + "\n"
 
@@ -264,7 +353,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.json:
         Path(args.json).write_text(json.dumps(
             {"ok": report.ok, "as_of": report.as_of,
-             "findings": [asdict(f) for f in report.findings]}, indent=2,
+             "findings": [asdict(f) for f in report.findings],
+             "warnings": [asdict(w) for w in report.warnings]}, indent=2,
         ), encoding="utf-8")
     return 1 if (args.strict and not report.ok) else 0
 

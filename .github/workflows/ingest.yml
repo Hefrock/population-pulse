@@ -7,10 +7,10 @@ on:
   workflow_dispatch:
     inputs:
       start:
-        description: 'Start date (ISO, e.g. 2025-01-01). Defaults to 365 days ago.'
+        description: 'Start date (ISO, e.g. 2025-01-01). Blank = 365 days before end.'
         required: false
       end:
-        description: 'End date (ISO, e.g. 2025-03-31). Defaults to today.'
+        description: 'End date (ISO, e.g. 2025-03-31). Blank = today.'
         required: false
 
 jobs:
@@ -54,15 +54,17 @@ jobs:
         env:
           MBTA_API_KEY: ${{ secrets.MBTA_API_KEY }}
           TICKETMASTER_API_KEY: ${{ secrets.TICKETMASTER_API_KEY }}
+          # Inputs go through env, not inline ${{ }}, and a blank field is
+          # simply not passed. Passing --end "" made every fetcher get an
+          # invalid end date on the 2026-12-15 backfill. run.py also treats a
+          # blank value as "use the default" now.
+          START: ${{ github.event.inputs.start }}
+          END: ${{ github.event.inputs.end }}
         run: |
-          if [ -n "${{ github.event.inputs.start }}" ]; then
-            python -m src.ingestion.run \
-              --city boston \
-              --start "${{ github.event.inputs.start }}" \
-              --end "${{ github.event.inputs.end }}"
-          else
-            python -m src.ingestion.run --city boston
-          fi
+          args=(--city boston)
+          if [ -n "$START" ]; then args+=(--start "$START"); fi
+          if [ -n "$END" ]; then args+=(--end "$END"); fi
+          python -m src.ingestion.run "${args[@]}"
 
       # Fetchers fail soft (a 404'd month is logged and skipped), so a hole in
       # the accumulated history is otherwise silent -- that's how Bluebikes'

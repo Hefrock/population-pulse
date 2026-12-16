@@ -47,6 +47,7 @@ from pathlib import Path
 import pandas as pd
 import requests
 
+from src.ingestion import tiers
 from src.ingestion.sample_window import shift_sample_to_window
 
 REQUEST_TIMEOUT = 30
@@ -129,7 +130,7 @@ def fetch_wastewater(
         "   Correlations computed with this data are not meaningful.\n"
         "   To use real data, ensure the MWRA or CDC NWSS sources are reachable.\n"
     )
-    return _load_sample(wanted, start, end, timezone)
+    return tiers.mark(_load_sample(wanted, start, end, timezone), tiers.SAMPLE)
 
 
 # --- canonicalization --------------------------------------------------------
