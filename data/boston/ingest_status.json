@@ -1,0 +1,32 @@
+{
+  "start": "2025-12-16",
+  "end": "2026-12-16",
+  "signals": {
+    "transit": {
+      "status": "ok",
+      "dropped_off_grid_rows": 7
+    },
+    "transit_service_level": {
+      "status": "ok"
+    },
+    "bikeshare": {
+      "status": "ok",
+      "dropped_off_grid_rows": 1
+    },
+    "weather": {
+      "status": "ok"
+    },
+    "events": {
+      "status": "ok"
+    },
+    "academic_calendar": {
+      "status": "ok"
+    },
+    "wastewater": {
+      "status": "ok"
+    },
+    "hospital_demand": {
+      "status": "ok"
+    }
+  }
+}
