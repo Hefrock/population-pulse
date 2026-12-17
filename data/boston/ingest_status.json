@@ -1,17 +1,15 @@
 {
-  "start": "2025-12-16",
-  "end": "2026-12-16",
+  "start": "2025-12-17",
+  "end": "2026-12-17",
   "signals": {
     "transit": {
-      "status": "ok",
-      "dropped_off_grid_rows": 7
+      "status": "ok"
     },
     "transit_service_level": {
       "status": "ok"
     },
     "bikeshare": {
-      "status": "ok",
-      "dropped_off_grid_rows": 1
+      "status": "ok"
     },
     "weather": {
       "status": "ok"
