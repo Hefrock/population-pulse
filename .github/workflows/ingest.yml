@@ -81,6 +81,56 @@ jobs:
           ok=$(python -c 'import json; print(str(json.load(open("completeness.json"))["ok"]).lower())')
           echo "ok=$ok" >> "$GITHUB_OUTPUT"
 
+      - name: Push Parquet files to data branch
+        run: |
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          # Snapshot generated files before switching branches
+          SNAP=/tmp/parquet-snapshot
+          mkdir -p "$SNAP"
+          cp data/boston/*.parquet "$SNAP/" 2>/dev/null \
+            || { echo "No Parquet files generated — skipping data branch push"; exit 0; }
+          # The run's status file travels with the data (the dashboard and
+          # anyone debugging a run can read it on the data branch).
+          cp data/boston/ingest_status.json "$SNAP/" 2>/dev/null || true
+
+          git fetch origin
+
+          # Remove generated files so checkout isn't blocked: they are untracked
+          # on main but tracked on the data branch, and git refuses to
+          # overwrite untracked files during a branch switch. Already safe in
+          # $SNAP. Every file the pipeline writes to data/boston/ must be
+          # listed here (ingest_status.json broke the Dec 16 backfill push).
+          rm -f data/boston/*.parquet data/boston/ingest_status.json
+
+          # Switch to (or create) the data branch.
+          # Use -B + explicit start point to avoid ambiguity with the local
+          # data/ directory, which causes bare `git checkout data` to fail.
+          if git ls-remote --exit-code --heads origin data; then
+            git checkout -B data origin/data
+          else
+            git checkout --orphan data
+            git rm -rf . --quiet 2>/dev/null || true
+          fi
+
+          # Copy fresh data and commit
+          mkdir -p data/boston
+          cp "$SNAP"/*.parquet data/boston/
+          cp "$SNAP"/ingest_status.json data/boston/ 2>/dev/null || true
+
+          # -f overrides .gitignore which excludes *.parquet on the main branch
+          git add -f data/boston/
+          if git diff --staged --quiet; then
+            echo "Data unchanged — nothing to push"
+          else
+            git commit -m "chore: update ingested data $(date -u +%Y-%m-%dT%H:%M:%SZ) [skip ci]"
+            git push origin HEAD:data
+          fi
+
+      # Runs after the push, so the issue is only closed once the data it
+      # describes has actually been saved to the data branch (a failed push
+      # skips this step).
       - name: Open, update or close the completeness issue
         if: steps.completeness.outcome == 'success'
         continue-on-error: true
@@ -104,45 +154,4 @@ jobs:
             gh issue edit "$num" --body-file completeness-issue.md
           else
             gh issue create --title "$title" --label "blocked-human" --body-file completeness-issue.md
-          fi
-
-      - name: Push Parquet files to data branch
-        run: |
-          git config user.name  "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-
-          # Snapshot generated files before switching branches
-          SNAP=/tmp/parquet-snapshot
-          mkdir -p "$SNAP"
-          cp data/boston/*.parquet "$SNAP/" 2>/dev/null \
-            || { echo "No Parquet files generated — skipping data branch push"; exit 0; }
-
-          git fetch origin
-
-          # Remove parquet files so checkout isn't blocked: they are untracked
-          # on main (gitignored) but tracked on the data branch, and git refuses
-          # to overwrite untracked files during branch switch. Already safe in $SNAP.
-          rm -f data/boston/*.parquet
-
-          # Switch to (or create) the data branch.
-          # Use -B + explicit start point to avoid ambiguity with the local
-          # data/ directory, which causes bare `git checkout data` to fail.
-          if git ls-remote --exit-code --heads origin data; then
-            git checkout -B data origin/data
-          else
-            git checkout --orphan data
-            git rm -rf . --quiet 2>/dev/null || true
-          fi
-
-          # Copy fresh data and commit
-          mkdir -p data/boston
-          cp "$SNAP"/*.parquet data/boston/
-
-          # -f overrides .gitignore which excludes *.parquet on the main branch
-          git add -f data/boston/
-          if git diff --staged --quiet; then
-            echo "Data unchanged — nothing to push"
-          else
-            git commit -m "chore: update ingested data $(date -u +%Y-%m-%dT%H:%M:%SZ) [skip ci]"
-            git push origin HEAD:data
           fi
