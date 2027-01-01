@@ -96,7 +96,7 @@ These are analyzed separately because they'd confound each other in a single cor
 | Hospital demand (respiratory-illness only) | MA DPH Respiratory Dashboard ("Visits by week") | Weekly ED visits + admissions, 2019–present | None — refreshed by a weekly automated PR (`ma-dph-refresh.yml`) |
 | Hospital demand (fallback) | CDC FluView via Delphi Epidata | Weekly ILI counts | None |
 
-**On hospital data:** `data/ma_dph_respiratory.csv` (statewide weekly ED visits and admissions for "broad acute respiratory" diagnoses, 2019–present, 776 rows through the week of 2026-11-29) is checked in and is the pipeline's Tier 1 — CDC FluView's ILI proxy is now only a fallback. To refresh it, download the current Excel workbook from [mass.gov/info-details/viral-respiratory-illness-reporting](https://www.mass.gov/info-details/viral-respiratory-illness-reporting) and run the command below. The file to download is **"Respiratory Illness Reporting Dashboard Data"** — a stable link, [`mass.gov/doc/respiratory-illness-reporting-dashboard-data/download`](https://www.mass.gov/doc/respiratory-illness-reporting-dashboard-data/download), which carries every season since 2019 (verified Dec 2026: identical to the checked-in CSV, all 776 rows). Both layouts MA DPH has published work: the older "Respiratory Disease Reporting" workbook ("Visits by week" sheet, all seasons) and the newer page export ("Respiratory hospital visits" sheet, current season only). The script keeps the existing CSV's earlier seasons and lets the newer file overwrite overlapping weeks, which is how revised provisional weeks get picked up; pass `--replace` to rebuild from the workbooks alone.
+**On hospital data:** `data/ma_dph_respiratory.csv` (statewide weekly ED visits and admissions for "broad acute respiratory" diagnoses, 2019–present, 782 rows through the week of 2026-12-20) is checked in and is the pipeline's Tier 1 — CDC FluView's ILI proxy is now only a fallback. To refresh it, download the current Excel workbook from [mass.gov/info-details/viral-respiratory-illness-reporting](https://www.mass.gov/info-details/viral-respiratory-illness-reporting) and run the command below. The file to download is **"Respiratory Illness Reporting Dashboard Data"** — a stable link, [`mass.gov/doc/respiratory-illness-reporting-dashboard-data/download`](https://www.mass.gov/doc/respiratory-illness-reporting-dashboard-data/download), which carries every season since 2019 (verified Dec 2026: identical to the checked-in CSV, all 776 rows). Both layouts MA DPH has published work: the older "Respiratory Disease Reporting" workbook ("Visits by week" sheet, all seasons) and the newer page export ("Respiratory hospital visits" sheet, current season only). The script keeps the existing CSV's earlier seasons and lets the newer file overwrite overlapping weeks, which is how revised provisional weeks get picked up; pass `--replace` to rebuild from the workbooks alone.
 
 ```bash
 python scripts/build_ma_dph_csv.py path/to/workbook.xlsx
@@ -183,33 +183,45 @@ Phase 2 (planned) will run matched-baseline event studies — comparing event da
 
 ## What we've found so far
 
-**tl;dr (mid-Dec 2026, after the two corrections below):** Influenza A and
-RSV wastewater track respiratory ED demand in the same week; nothing else
-has solid evidence yet, and no driver beats simply knowing last week's
-demand.
+**tl;dr (Jan 2027, rerun on the complete backfilled data):** Influenza A,
+RSV and SARS-CoV-2 wastewater track respiratory ED demand in the same week
+(RSV and SARS-CoV-2 follow it by ~1 week); nothing else has solid evidence
+yet, and no driver beats simply knowing last week's demand.
 
-380 usable weeks of respiratory ED demand (through the week ending
-2026-10-10, excluding the 8-week provisional tail), 7 drivers, lags −8 to +8
-weeks, deseasonalized. "Robust p" is the autocorrelation-aware test
+383 usable weeks of respiratory ED demand (through the week ending
+2026-10-31, excluding the 8-week provisional tail), 7 drivers, lags −8 to +8
+weeks, deseasonalized. Every signal had complete history for this run (no
+gaps, no synthetic days; see "Known limitations"). "Robust p" is the autocorrelation-aware test
 described in "Correction 2" below, Benjamini-Hochberg-corrected across
 drivers; "naive p" is the older test, kept for comparison:
 
 | Driver | Best lag | r | Weeks (≈ independent) | Robust p | Naive p | Verdict |
 |---|---|---|---|---|---|---|
-| `wastewater: Influenza A` | 0 | +0.67 | 199 (64) | **0.016** | 7e-25 | Real, same week |
-| `wastewater: RSV` | −1 | +0.42 | 199 (119) | **0.016** | 2e-8 | Real, follows by ~1 week |
-| `wastewater: SARS-CoV-2` | −1 | +0.37 | 199 (115) | **0.016** | 2e-6 | Borderline (see below) |
-| `bikeshare` | +1 | −0.16 | 372 (236) | 0.17 | 0.014 | Not distinguishable from chance |
-| `weather` | −6 | −0.15 | 374 (277) | 0.24 | 0.018 | Not distinguishable from chance |
-| `academic_calendar` | −1 | −0.30 | 88 (43) | 0.40 | 0.024 | Not distinguishable from chance |
-| `transit` | 0 | −0.17 | 380 (160) | 0.40 | 0.006 | Not distinguishable from chance |
+| `wastewater: Influenza A` | 0 | +0.67 | 202 (65) | **0.015** | 3e-25 | Real, same week |
+| `wastewater: RSV` | −1 | +0.42 | 202 (121) | **0.015** | 1e-8 | Real, follows by ~1 week |
+| `wastewater: SARS-CoV-2` | −1 | +0.36 | 202 (116) | **0.015** | 2e-6 | Probably real, smaller margin (see below) |
+| `academic_calendar` | −1 | −0.34 | 114 (41) | **0.027** | 0.002 | Passes, but it's the winter break (see below) |
+| `bikeshare` | +1 | −0.20 | 382 (225) | 0.17 | 6e-4 | Not distinguishable from chance |
+| `weather` | −6 | −0.15 | 377 (280) | 0.18 | 0.017 | Not distinguishable from chance |
+| `transit` | 0 | −0.18 | 383 (161) | 0.44 | 0.005 | Not distinguishable from chance |
 
 - **The three wastewater results all sit at the test's floor.** With ~200
-  weeks there are only 149 distinct shifts to compare against, so 1/150 ≈
-  0.007 per driver (0.016 after correction) is the smallest p-value
+  weeks there are only 152 distinct shifts to compare against, so 1/153 ≈
+  0.007 per driver (0.015 after correction) is the smallest p-value
   possible. Influenza A clears its strongest shifted copy easily (r = 0.67 vs.
-  0.42) and RSV clearly (0.42 vs. 0.37). **SARS-CoV-2 only just clears it
-  (0.366 vs. 0.365)**, so treat it as fragile.
+  0.50) and RSV clearly (0.42 vs. 0.32). SARS-CoV-2 clears it by a smaller
+  margin (0.365 vs. 0.339). In mid-Dec, before the backfill, it cleared by
+  only 0.001, so it's more convincing now but still the weakest of the three.
+- **Academic calendar passes, but it isn't a finding.** With the summer and
+  winter breaks now stored as 0 instead of missing, it reaches robust p =
+  0.027 (r = −0.34, lag −1: the driver *follows* demand). The whole effect
+  is the winter break. Drop the weeks from Dec 10 to Jan 20 and the lag −1
+  correlation falls to 0.00. Students leave in mid/late December, which is
+  exactly when the respiratory peak hits, and there are only two winters in
+  the data (the calendar starts Aug 2024). Its test also has only 64
+  shifts, so the floor is 0.015 and there's little room to rank it. Read it
+  as the calendar lining up with the holiday peak, not as campuses driving
+  ED demand.
 - **The naive p-values said all seven drivers were significant.** They treat
   every week as independent, but neighbouring weeks are strongly alike, so
   Influenza A's 199 weeks carry about as much information as 64 independent
@@ -223,7 +235,8 @@ drivers; "naive p" is the older test, kept for comparison:
   about the same (0.87 vs. 0.83 on identical weeks), and adding it to last
   week's count doesn't improve on the count alone (0.82). See "Is anything
   better than last week's demand?" below.
-- `transit_service_level` overlaps too few non-provisional ED weeks to test.
+- `transit_service_level` overlaps only 13 non-provisional ED weeks (it
+  starts Aug 2026), too few for the robust test, so it's left out.
 
 **Correction 2 (mid-Dec 2026): overconfident p-values, and data gaps spliced
 together.** A from-scratch re-check of the results below found three more
@@ -256,9 +269,10 @@ other driver's apparent significance:
    *missing* week and was dropped from the analysis. That threw away the
    biggest swing this driver measures (students leaving). **Fix:** it now
    writes 0 for out-of-session days within each school's listed terms.
-   History already in the archive only picks this up after a backfill (see
-   "Known limitations"). Treating the existing summers as 0 doesn't change
-   the verdict (r = −0.31, robust p = 0.32).
+   The Jan 2027 backfill filled in the old breaks. That moved academic
+   calendar from robust p = 0.40 to 0.027, but the effect turns out to be
+   the winter break coinciding with the holiday respiratory peak (see the
+   tl;dr above).
 
 **Correction 1 (early Dec 2026): the earlier "Influenza A wastewater at lag 4,
 r = −0.45" headline was an artifact, not a finding.** Two bugs combined:
@@ -434,13 +448,13 @@ date overlap with historical `hospital_demand`. `run.py` therefore maintains
 `events_archive.parquet`: each day's snapshot is folded into a running
 history (deduplicated by date + event name) instead of being overwritten.
 Started 2025-10-21, the archive now overlaps non-provisional
-`hospital_demand` by **51 weeks** (weeks ending 2025-10-25 to 2026-10-10).
+`hospital_demand` by **54 weeks** (weeks ending 2025-10-25 to 2026-10-31).
 Weekly event count vs. respiratory ED demand is a textbook case of the
-seasonal trap from `docs/01-getting-started.md` §7: raw, r = −0.65, because
+seasonal trap from `docs/01-getting-started.md` §7: raw, r = −0.56, because
 events cluster in spring/summer while respiratory demand peaks in winter.
 Deseasonalized (`lagged_cross_correlation`'s default), nothing exceeds
-|r| = 0.07 at any lag from −4 to +4 (best p = 0.66): **no detectable event
-signal.** Treat this as preliminary: it's barely a year of overlap, the
+|r| = 0.03 at any lag from −4 to +4 (best p = 0.83): **no detectable event
+signal** (Jan 2027). Treat this as preliminary: it's barely a year of overlap, the
 rolling seasonal mean can only remove local trend, and a weekly event
 *count* dilutes single-day gatherings. Phase 2's matched-baseline event
 studies remain the real test.
@@ -455,20 +469,21 @@ picking the best. That raises three questions:
 3. Is it any more useful than a trivial forecast?
 
 The dashboard's Correlation & Regression tab answers all three live. This
-section is a dated snapshot (mid-Dec 2026).
+section is a dated snapshot (Jan 2027, complete backfilled data).
 
 **Multiple comparisons (naive).** `src/analysis/multiple_comparisons.py`
 runs the full driver × lag family through Benjamini-Hochberg correction and
 flags a best lag as **ambiguous** when its confidence interval overlaps the
-runner-up's. 31 of 119 driver-lag tests survive (44 before correcting), and
-six of the seven best lags are ambiguous. On its own this looks like every
+runner-up's. 36 of 136 driver-lag tests survive (49 before correcting), and
+seven of the eight best lags are ambiguous (this scan also includes
+`transit_service_level`'s 13 weeks). On its own this looks like every
 driver has *something*, but that's the overconfidence described in
 "Correction 2".
 
 **Autocorrelation-robust.** `src/analysis/robust.py`'s exact circular-shift
-test (see the tl;dr table) keeps Influenza A and RSV wastewater, keeps
-SARS-CoV-2 only by a hair, and removes bikeshare, weather, academic
-calendar and transit. In simulation, on unrelated but slowly wandering series
+test (see the tl;dr table) keeps the three wastewater pathogens, passes
+academic calendar only because of the winter break, and removes bikeshare,
+weather and transit. In simulation, on unrelated but slowly wandering series
 (the situation weekly epi data is in), the naive test calls 31 of 40 pairs
 "significant" and the robust test 2 of 40, about its nominal 5%
 (`tests/test_robust.py`).
@@ -483,26 +498,28 @@ each driver is used at its best lag if ≥ 0, otherwise at lag 0:
 
 | Driver @ lag | Weeks | Driver alone | Last week's demand alone | Both | Driver's per-fold spread |
 |---|---|---|---|---|---|
-| `wastewater: Influenza A` @ 0 | 199 | 0.87 | 0.83 | 0.82 | 0.74–0.99 |
-| `wastewater: RSV` @ 0 | 200 | 0.81 | 0.89 | 0.87 | 0.56–0.99 |
-| `weather` @ 0 | 379 | 0.73 | 0.89 | 0.83 | 0.53–0.95 |
-| `wastewater: SARS-CoV-2` @ 0 | 200 | 0.71 | 0.89 | 0.81 | 0.38–0.97 |
-| `bikeshare` @ 1 | 372 | 0.68 | 0.90 | 0.90 | 0.50–0.95 |
-| `academic_calendar` @ 0 | 89 | 0.58 | 0.89 | 0.89 | 0.08–1.00 |
-| `transit` @ 0 | 379 | 0.41 | 0.89 | 0.89 | 0.17–0.57 |
+| `wastewater: Influenza A` @ 0 | 202 | 0.89 | 0.86 | 0.85 | 0.72–0.97 |
+| `wastewater: SARS-CoV-2` @ 0 | 203 | 0.74 | 0.84 | 0.77 | 0.38–0.98 |
+| `weather` @ 0 | 382 | 0.71 | 0.86 | 0.80 | 0.54–0.96 |
+| `wastewater: RSV` @ 0 | 203 | 0.70 | 0.84 | 0.80 | 0.28–0.99 |
+| `academic_calendar` @ 0 | 115 | 0.67 | 0.84 | 0.84 | 0.40–0.94 |
+| `bikeshare` @ 1 | 382 | 0.63 | 0.86 | 0.86 | 0.45–0.96 |
+| `transit` @ 0 | 382 | 0.43 | 0.86 | 0.86 | 0.27–0.56 |
 
 Values are out-of-sample surge AUC-ROC; 0.5 is chance. Only Influenza A
-wastewater matches persistence on its own, and **no driver improves on
+wastewater matches persistence on its own (0.89 vs. 0.86, within the noise
+described below), and **no driver improves on
 persistence when added to it**. Same-week Influenza A wastewater is
 therefore a credible *independent* real-time gauge of respiratory activity,
 useful wherever ED counts arrive late or not at all. It is not an early
 warning, and it isn't extra information once you already have ED counts.
 
-Fold-level AUCs are noisy. Three of Influenza A's five test folds contain
-only 1–3 surge weeks, so a 0.04 difference between models is well inside
+Fold-level AUCs are noisy. Influenza A's five test folds contain 3, 23, 1,
+9 and 6 surge weeks, so a 0.03–0.04 difference between models is well inside
 the noise. How the seasonal baseline is warmed up also matters: computing it
 from only the ~4 years of wastewater overlap, instead of the full ED history
-back to 2019, drops Influenza A's out-of-sample AUC to 0.68.
+back to 2019, dropped Influenza A's out-of-sample AUC to 0.68 (mid-Dec 2026
+check).
 `compare_to_persistence` always uses the full history, and these numbers
 will keep moving as data accumulates.
 
@@ -563,8 +580,8 @@ In the spirit of an honest status report, not just a feature list:
 - **Bikeshare's GBFS fallback is a stock measure, not a flow measure.** The
   primary signal (`fetch_trip_history`) is a real daily ride count pulled from
   Bluebikes' public S3 trip-data archive, but monthly files are published with
-  a ~1-2 month lag (e.g. as of early Dec 2026 the `data` branch's bikeshare
-  history ends 2026-10-31). The GBFS `station_status` fallback only
+  a ~1-2 month lag (e.g. as of Jan 1 2027 the `data` branch's bikeshare
+  history ends 2026-11-30). The GBFS `station_status` fallback only
   reports bikes currently docked system-wide *right now*, which is not the
   same quantity as rides/day, so it is never stored in the history (Dec 2026:
   it used to be, and one such row has been purged).
@@ -641,26 +658,27 @@ In the spirit of an honest status report, not just a feature list:
   deseasonalized look finds nothing (see "What we've found so far"), but
   with no full prior year in the overlap the result is preliminary. Overlap
   grows each time the MA DPH data is refreshed.
-- **The stored history needs one backfill run (Dec 2026).** Four problems
-  are fixed in code but need a manual **Daily Ingestion** run with
-  `start: 2024-08-01` (leave `end` blank) to repair data already stored:
+- **Stored history was repaired by a backfill (Jan 2027).** Four problems
+  were fixed in code and then repaired in the stored data by a manual
+  **Daily Ingestion** run with `start: 2024-08-01` on 2027-01-01. After it,
+  the completeness check found every signal complete:
   - *Bikeshare's two missing months.* Bluebikes uploaded Nov 2025 as
     `.csv.zip` and Sep 2026 as a bare `.csv` instead of the usual `.zip`. The
     fetcher only tried `.zip` and skipped both months as "unavailable", which
     is why the completeness check now exists. `bluebikes.TRIP_FILE_NAMES` now
-    tries all three names. A simulated backfill brings bikeshare to r = −0.20
-    at lag +1 with robust p = 0.20, so the conclusion doesn't change.
-  - *Academic-calendar summer zeros.* The fetcher now writes 0 for
-    out-of-session days, but older history still has the breaks missing (~88
-    weeks instead of ~111). Filling them in doesn't change the verdict
-    (robust p ≈ 0.36).
+    tries all three names. With both months filled, bikeshare is r = −0.20 at
+    lag +1, robust p = 0.17: the conclusion doesn't change.
+  - *Academic-calendar breaks.* The fetcher now writes 0 for out-of-session
+    days, and older history was missing the breaks (~88 weeks instead of
+    114). Filling them in made academic calendar pass the robust test, but
+    only through the winter break (see "What we've found so far").
   - *Three days of synthetic weather.* On days Open-Meteo failed, the
     synthetic sample used to be merged into the archive. 2025-11-02,
-    2025-11-11 and 2025-12-02 are still synthetic (24 identical hours each).
-    Fallbacks are no longer stored, and the backfill replaces those days.
+    2025-11-11 and 2025-12-02 were synthetic (24 identical hours each) and now
+    hold real readings. Fallbacks are no longer stored.
   - *Live-snapshot rows.* A failed backfill on 2026-12-15 (a blank `end`
     input, now handled) stored 7 MBTA live-vehicle rows in `transit` and 1
-    GBFS row in `bikeshare`. The next run purges them automatically.
+    GBFS row in `bikeshare`. The next run purged them automatically.
 
   Separately, `align()` *sums* daily values into weeks, so any week with
   missing days still reads low. The completeness check flags those holes, but
@@ -668,8 +686,9 @@ In the spirit of an honest status report, not just a feature list:
   summed too; summing vs. averaging makes no measurable difference to the
   result (r = 0.67 either way).
 - **The robust test has a resolution floor.** With ~200 weeks of wastewater
-  overlap there are only 149 distinct circular shifts, so no driver can score
-  below p ≈ 0.007 (≈ 0.016 after correcting across 7 drivers). It also
+  overlap there are only 152 distinct circular shifts, so no driver can score
+  below p ≈ 0.007 (≈ 0.015 after correcting across 7 drivers). Academic
+  calendar, with 114 weeks, has only 64 shifts and a floor of 0.015. It also
   assumes the deseasonalized series are roughly stationary. Both improve
   with more history.
 - **Only ~3.5 flu seasons of wastewater overlap, and a geographic mismatch.**
